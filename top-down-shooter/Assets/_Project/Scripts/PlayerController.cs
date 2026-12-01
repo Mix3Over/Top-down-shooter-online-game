@@ -1,3 +1,4 @@
+using GameServer;
 using UnityEngine;
 
 [RequireComponent(typeof(Player))]
@@ -68,7 +69,7 @@ public class PlayerController : MonoBehaviour
         int shootFlag = _isShooting ? 1 : 0;
 
         ConnectionManager.Instance.SendMessageToGameServer(
-             $"{(int)GameManager.OutgoingMessageType.UpdUpdate};" +
+             $"{(int)OutgoingMessageType.UpdUpdate};" +
              $"{ConnectionManager.Instance.PlayerID};" +
              $"{moveX};" +
              $"{moveY};" +

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
+using GameServer;
 using Unity.Cinemachine;
 using UnityEngine;
 
@@ -15,27 +16,6 @@ public enum GameType
 
 public class GameManager : Singleton<GameManager>
 {
-    public enum IncomingMessageType
-    {
-        ServerInfo,
-        InitLocalPlayer,
-        InitPlayers,
-        AddRemotePlayer,
-        RemoveRemotePlayer,
-        BulletSpawn,
-        PlayerHit,
-        RemoveBullet,
-        PlayerScores,
-        UDP_Update
-    }
-
-    public enum OutgoingMessageType
-    {
-        Init,
-        Shoot,
-        UpdUpdate
-    }
-
     public static event Action PlayerScoresUpdated;
     public static GameType SelectedGameType {get; private set;} = GameType.FFA;
 
@@ -161,6 +141,7 @@ public class GameManager : Singleton<GameManager>
 
             player.SetScore(score);
         }
+
         PlayerScoresUpdated?.Invoke();
     }
 
