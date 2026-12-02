@@ -47,7 +47,7 @@ public class GameManager : Singleton<GameManager>
             { IncomingMessageType.PlayerHit, PlayerHit },
             { IncomingMessageType.RemoveBullet, RemoveBullet },
             { IncomingMessageType.PlayerScores, UpdatePlayerScores },
-            { IncomingMessageType.UDP_Update, OnUdpMessageReceived }
+            { IncomingMessageType.UpdUpdate, OnUdpMessageReceived }
         };
     }
 
@@ -73,7 +73,7 @@ public class GameManager : Singleton<GameManager>
     public static void SetGameType(int gameTypeIndex)
     {
         SelectedGameType = (GameType)gameTypeIndex;
-        Debug.Log("Wybrano tryb gry: " + SelectedGameType);
+        Debug.Log("Selected game type: " + SelectedGameType);
     }
 
     public void SpawnLocalPlayer(int playerTypeIndex)

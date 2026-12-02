@@ -1,6 +1,7 @@
 ﻿using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
@@ -69,6 +70,28 @@ namespace NetworkMessageGen
             sb.AppendLine($"{indent}    public const int MessageType = {messageType};");
             sb.AppendLine();
 
+            if (fields.Count > 0)
+            {
+                bool hasExplicitParameterlessCtor = classSymbol.InstanceConstructors
+                    .Any(c => !c.IsImplicitlyDeclared && c.Parameters.Length == 0);
+
+                if (!hasExplicitParameterlessCtor)
+                {
+                    sb.AppendLine($"{indent}    private {className}() {{ }}");
+                    sb.AppendLine();
+                }
+
+                string parameters = string.Join(", ", fields.Select(f => $"{f.Type.ToDisplayString()} {ToParameterName(f.Name)}"));
+                sb.AppendLine($"{indent}    public {className}({parameters})");
+                sb.AppendLine($"{indent}    {{");
+                foreach (var field in fields)
+                {
+                    sb.AppendLine($"{indent}        this.{field.Name} = {ToParameterName(field.Name)};");
+                }
+                sb.AppendLine($"{indent}    }}");
+                sb.AppendLine();
+            }
+
             string fieldsInterpolation = string.Join(";", fields.Select(f => $"{{{f.Name}}}"));
             string fullInterpolation = fields.Count > 0 ? $"{{MessageType}};{fieldsInterpolation}" : "{MessageType}";
             sb.AppendLine($"{indent}    public override string ToString() => $\"{fullInterpolation}\";");
@@ -91,7 +114,7 @@ namespace NetworkMessageGen
             {
                 string fName = fields[i].Name;
                 string fType = fields[i].Type.ToDisplayString();
-                int partIndex = i + 1; // indeks 0 jest zajęty przez MessageType
+                int partIndex = i + 1;
 
                 if (fType == "string")
                 {
@@ -116,6 +139,15 @@ namespace NetworkMessageGen
 
             string hintName = namespaceName != null ? $"{namespaceName}.{className}.g.cs" : $"{className}.g.cs";
             context.AddSource(hintName, SourceText.From(sb.ToString(), Encoding.UTF8));
+        }
+
+        private static string ToParameterName(string fieldName)
+        {
+            if (string.IsNullOrEmpty(fieldName))
+                return fieldName;
+
+            string camel = char.ToLowerInvariant(fieldName[0]) + fieldName.Substring(1);
+            return SyntaxFacts.GetKeywordKind(camel) != SyntaxKind.None ? "@" + camel : camel;
         }
     }
 }

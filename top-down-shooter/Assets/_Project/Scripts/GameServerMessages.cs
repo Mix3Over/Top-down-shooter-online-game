@@ -13,7 +13,7 @@ namespace GameServer
         PlayerHit,
         RemoveBullet,
         PlayerScores,
-        UDP_Update
+        UpdUpdate
     }
 
     public enum OutgoingMessageType
@@ -23,11 +23,10 @@ namespace GameServer
         UpdUpdate
     }
 
-
     [NetworkMessage((int)IncomingMessageType.ServerInfo)]
-    public partial class ServerInfoMessage
+    public partial class GameServerInfoMessage
     {
-        public int udpPort;
-        public int playerID;
+        public int UdpPort;
+        public int PlayerID;
     }
 }

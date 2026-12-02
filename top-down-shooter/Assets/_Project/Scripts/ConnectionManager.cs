@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using GameServer;
+using MasterServer;
 using UnityEngine;
 
 using CreateSocketResult = NetworkService.CreateSocketResult;
@@ -191,7 +192,8 @@ public class ConnectionManager : Singleton<ConnectionManager>
 
         UIManager.Instance.InfoUI.Open($"Hello {playerName}!\nWaiting for game server connection info", "Cancel", _gameServerCts.Cancel);
 
-        SendMessageToMasterServer($"0;{(int)GameManager.SelectedGameType};");
+        StartGameMessage startGameMessage = new(gameType: (int)GameManager.SelectedGameType);
+        SendMessageToMasterServer(startGameMessage.ToString());
 
         await UniTask.WaitWhile(() => MasterServerManager.Instance.GameServerPort == null, cancellationToken: _gameServerCts.Token);
         int port = MasterServerManager.Instance.GameServerPort!.Value;
@@ -232,17 +234,17 @@ public class ConnectionManager : Singleton<ConnectionManager>
         Debug.Log("Connected to GameServer via TCP");
         string message = await NetworkService.WaitForMessageAsync(_gameTcpSocket, _gameServerCts.Token);
 
-        if (!ServerInfoMessage.TryParse(message, out ServerInfoMessage serverInfo))
+        if (!GameServerInfoMessage.TryParse(message, out GameServerInfoMessage serverInfo))
         {
             Debug.LogError("Incorrect ServerInfo message format: " +  message);
             return false;
         }
 
-        PlayerID = serverInfo.playerID;
+        PlayerID = serverInfo.PlayerID;
 
-        Debug.Log($"Local player ID: {PlayerID}. GameServer UDP port: {serverInfo.udpPort}");
+        Debug.Log($"Local player ID: {PlayerID}. GameServer UDP port: {serverInfo.UdpPort}");
 
-        NetworkService.CreateUdpClient(ipAddr, serverInfo.udpPort, out _gameUdpClient, out int udpLocalPort);
+        NetworkService.CreateUdpClient(ipAddr, serverInfo.UdpPort, out _gameUdpClient, out int udpLocalPort);
         LocalUdpPort = udpLocalPort;
 
         _lastGameMessageTime = Time.time;
