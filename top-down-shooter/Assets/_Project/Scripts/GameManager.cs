@@ -83,7 +83,7 @@ public class GameManager : Singleton<GameManager>
 
         InitMessage initMessage = new(
             localUdpPort: ConnectionManager.Instance.LocalUdpPort,
-            playerName: UIManager.Instance.LobbyUI.PlayerName,
+            playerName: AccountManager.Instance.PlayerName,
             playerType: playerTypeIndex);
 
         ConnectionManager.Instance.SendMessageToGameServer(initMessage.ToString(), reliable: true);
@@ -319,7 +319,7 @@ public class GameManager : Singleton<GameManager>
         playerObject.AddComponent<PlayerController>();
 
         LocalPlayer = playerObject.GetComponent<Player>();
-        LocalPlayer.Init(_playerTypes[playerTypeIndex], UIManager.Instance.LobbyUI.PlayerName, -1);
+        LocalPlayer.Init(_playerTypes[playerTypeIndex], AccountManager.Instance.PlayerName, -1);
 
         LocalPlayer.SetPositionAndRotation(position, 0f);
         _players[ConnectionManager.Instance.PlayerID] = LocalPlayer;
