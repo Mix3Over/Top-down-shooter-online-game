@@ -36,7 +36,7 @@ namespace MasterServer
         StartGame
     }
 
-    [NetworkMessage((int)IncomingMessageType.GameServerInfo)]
+    [NetworkMessage((int)OutgoingMessageType.StartGame)]
     public partial class StartGameMessage
     {
         public int GameType;

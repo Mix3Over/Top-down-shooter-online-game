@@ -6,6 +6,12 @@ namespace NetworkMessageSerialization
     public sealed class NetworkMessageAttribute : Attribute
     {
         public int MessageType { get; }
-        public NetworkMessageAttribute(int messageType) => MessageType = messageType;
+        public bool IsMultiline { get; }
+
+        public NetworkMessageAttribute(int messageType, bool isMultiline = false)
+        {
+            MessageType = messageType;
+            IsMultiline = isMultiline;
+        }
     }
 }

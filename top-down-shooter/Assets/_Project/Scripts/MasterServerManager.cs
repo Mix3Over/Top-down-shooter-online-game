@@ -54,7 +54,7 @@ public class MasterServerManager : Singleton<MasterServerManager>
 
     private void OnMessageReceived(string message)
     {
-        string[] parts = message.Split(";");
+        string[] parts = message.Split("!");
 
         if (parts.Length < 1 || !int.TryParse(parts[0], out int messageType)) {
             Debug.LogWarning("Incorrect message format: " + message);

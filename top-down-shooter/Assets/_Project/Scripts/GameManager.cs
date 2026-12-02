@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using GameServer;
 using Unity.Cinemachine;
+using UnityEditor.Rendering;
 using UnityEngine;
 
 public enum GameType
@@ -46,7 +47,7 @@ public class GameManager : Singleton<GameManager>
             { IncomingMessageType.BulletSpawn, SpawnBullet },
             { IncomingMessageType.PlayerHit, PlayerHit },
             { IncomingMessageType.RemoveBullet, RemoveBullet },
-            { IncomingMessageType.PlayerScores, UpdatePlayerScores },
+            { IncomingMessageType.PlayersScores, UpdatePlayerScores },
             { IncomingMessageType.UpdUpdate, OnUdpMessageReceived }
         };
     }
@@ -76,33 +77,31 @@ public class GameManager : Singleton<GameManager>
         Debug.Log("Selected game type: " + SelectedGameType);
     }
 
-    public void SpawnLocalPlayer(int playerTypeIndex)
+    public static void SpawnLocalPlayer(int playerTypeIndex)
     {
         UIManager.Instance.LeaderboardUI.Open();
-        ConnectionManager.Instance.SendMessageToGameServer(
-            $"{(int)OutgoingMessageType.Init};" +
-            $"{ConnectionManager.Instance.LocalUdpPort};" +
-            $"{UIManager.Instance.LobbyUI.PlayerName};" +
-            $"{playerTypeIndex};",
-            reliable: true
-            );
+
+        InitMessage initMessage = new(
+            localUdpPort: ConnectionManager.Instance.LocalUdpPort,
+            playerName: UIManager.Instance.LobbyUI.PlayerName,
+            playerType: playerTypeIndex);
+
+        ConnectionManager.Instance.SendMessageToGameServer(initMessage.ToString(), reliable: true);
     }
 
     private void OnMessageReceived(string message)
     {
-        string[] parts = message.Split(";");
+        string[] parts = message.Split("!");
 
-        if (parts.Length < 1) {
+        if (parts.Length < 1 || !int.TryParse(parts[0], out int messageType)) {
             Debug.LogWarning("Incorrect message format: " + message);
+
             return;
         }
 
-        string trimmedMessage = message[1..].Trim(';');
-        int.TryParse(parts[0], out int messageType);
-
         if (_incomingMessagesHandlers.ContainsKey((IncomingMessageType)messageType))
         {
-            _incomingMessagesHandlers[(IncomingMessageType)messageType]?.Invoke(trimmedMessage);
+            _incomingMessagesHandlers[(IncomingMessageType)messageType]?.Invoke(message);
         }
         else
         {
@@ -112,34 +111,21 @@ public class GameManager : Singleton<GameManager>
 
     private void UpdatePlayerScores(string message)
     {
-        // Debug.Log("Received score update");
-        string[] playersData = message.Split("!");
+        if (!PlayersScoresMessage.TryParseMultiline(message, out List<PlayersScoresMessage> playersData))
+        {
+            Debug.LogError("Failed to parse UpdatePlayerScores message: " + message);
+        }
 
-        foreach (string playerData in playersData) {
-            if(playerData.Trim() == string.Empty)
-                continue;
+        Debug.Log("Received UpdatePlayerScores message: " + playersData.Count);
+        foreach (PlayersScoresMessage playerData in playersData) {
+            Debug.Log($"{playerData.PlayerId} {playerData.Score}");
 
-            string[] parts = playerData.Split(";");
-
-            if(parts.Length < 2) {
-                Debug.LogWarning("[GM] Incorrect player score update format!: " + string.Join(',', parts));
-                continue;
-            }
-            if (!int.TryParse(parts[0], out int playerId)) {
-                Debug.LogWarning("[GM] Failed to parse player ID: " + parts[0]);
-                continue;
-            }
-            if (!int.TryParse(parts[1], out int score)) {
-                Debug.LogWarning("[GM] Failed to parse player score: " + parts[1]);
+            if (!_players.TryGetValue(playerData.PlayerId, out Player player)) {
+                Debug.LogWarning($"Player with ID:{playerData.PlayerId} doesn't exist");
                 continue;
             }
 
-            if (!_players.TryGetValue(playerId, out Player player)) {
-                Debug.LogWarning($"Player with ID:{playerId} doesn't exist");
-                continue;
-            }
-
-            player.SetScore(score);
+            player.SetScore(playerData.Score);
         }
 
         PlayerScoresUpdated?.Invoke();
@@ -147,54 +133,42 @@ public class GameManager : Singleton<GameManager>
 
     private void RemoveBullet(string message)
     {
-        string[] parts = message.Split(";");
-        if (parts.Length > 0 && int.TryParse(parts[0], out int bulletId) && _bullets.TryGetValue(bulletId, out Bullet bullet)) {
+        if (!RemoveBulletMessage.TryParse(message, out RemoveBulletMessage removeBulletMessage))
+        {
+            Debug.LogWarning("[GM] Incorrect RemoveBullet message format! " + message);
+            return;
+        }
+
+        if (_bullets.TryGetValue(removeBulletMessage.BulletId, out Bullet bullet)) {
             Destroy(bullet.gameObject);
-            _bullets.Remove(bulletId);
+            _bullets.Remove(removeBulletMessage.BulletId);
         }
     }
 
     private void PlayerHit(string message)
     {
-        string[] parts = message.Split(";");
-        if (parts.Length < 3) {
-            Debug.LogWarning("Incorrect player hit message format! " + string.Join(',', parts));
-            return;
-        }
-        if (!int.TryParse(parts[0], out int playerId)) {
-            Debug.LogWarning("[GM] Failed to parse player ID: " + parts[0]);
-            return;
-        }
-        if (!int.TryParse(parts[1], out int bulletId)) {
-            Debug.LogWarning("[GM] Failed to parse bullet ID: " + parts[1]);
-            return;
-        }
-        if (!int.TryParse(parts[2], out int health)) {
-            Debug.LogWarning("[GM] Failed to parse health: " + parts[2]);
-            return;
-        }
-        if (!int.TryParse(parts[3], out int isAliveInt)) {
-            Debug.LogWarning("[GM] Failed to parse isAlive: " + parts[3]);
+        if (!PlayerHitMessage.TryParse(message, out PlayerHitMessage hitMessage))
+        {
+            Debug.LogWarning("[GM] Incorrect SpawnBullet message format! " + message);
             return;
         }
 
-        if(!_bullets.TryGetValue(bulletId, out Bullet bullet)) {
-            Debug.LogWarning($"Bullet with ID:{bulletId} doesn't exist");
+        if(!_bullets.TryGetValue(hitMessage.BulletId, out Bullet bullet)) {
+            Debug.LogWarning($"Bullet with ID:{hitMessage.BulletId} doesn't exist");
             return;
         }
 
         Destroy(bullet.gameObject);
 
-        if (!_players.TryGetValue(playerId, out Player player)) {
-            Debug.LogWarning($"Player with ID:{playerId} doesn't exist");
+        if (!_players.TryGetValue(hitMessage.PlayerId, out Player player)) {
+            Debug.LogWarning($"Player with ID:{hitMessage.PlayerId} doesn't exist");
             return;
         }
 
-        player.SetHealth(health);
+        player.SetHealth(hitMessage.Health);
 
-        if (isAliveInt != 0) return;
-
-        PlayerDeath(playerId);
+        if (hitMessage.IsAlive == 0)
+            PlayerDeath(hitMessage.PlayerId);
     }
 
     private void PlayerDeath(int playerId)
@@ -218,116 +192,125 @@ public class GameManager : Singleton<GameManager>
 
     private void SpawnBullet(string message)
     {
-        string[] parts = message.Split(";");
-        if (parts.Length < 5) {
-            Debug.LogWarning("Incorrect bullet spawn message format! " + string.Join(',', parts));
-            return;
-        }
-        if (!int.TryParse(parts[0], out int bulletId)) {
-            Debug.LogWarning("[GM] Failed to parse bullet ID: " + parts[0]);
-            return;
-        }
-        if (!int.TryParse(parts[1], out int shooterId)) {
-            Debug.LogWarning("[GM] Failed to parse shooter ID: " + parts[1]);
-            return;
-        }
-
-        if (!int.TryParse(parts[2], out int positionX)) {
-            Debug.LogWarning("[GM] Failed to parse position X: " + parts[2]);
-            return;
-        }
-        if (!int.TryParse(parts[3], out int positionY)) {
-            Debug.LogWarning("[GM] Failed to parse position Y: " + parts[3]);
-            return;
-        }
-        if (!int.TryParse(parts[4], out int rotation)) {
-            Debug.LogWarning("[GM] Failed to parse rotation: " + parts[4]);
+        if (!BulletSpawnMessage.TryParse(message, out BulletSpawnMessage bulletMessage))
+        {
+            Debug.LogWarning("[GM] Incorrect SpawnBullet message format! " + message);
             return;
         }
 
         GameObject bulletObject = Instantiate(_bulletPrefab);
         Bullet bullet = bulletObject.GetComponent<Bullet>();
-        _bullets[bulletId] = bullet;
+        _bullets[bulletMessage.BulletId] = bullet;
 
-        Vector2Int position = new(positionX, positionY);
+        Vector2Int position = new(bulletMessage.PositionX, bulletMessage.PositionY);
 
-        if(!_players.TryGetValue(shooterId, out Player player)) {
-            Debug.LogWarning($"Player with ID:{shooterId} doesn't exist");
+        if(!_players.TryGetValue(bulletMessage.ShooterId, out Player player)) {
+            Debug.LogWarning($"Player with ID:{bulletMessage.ShooterId} doesn't exist");
             return;
         }
 
         float speed = player.PlayerTypeData.BulletSpeed;
-        bullet.Init(position.ToLocal(), rotation, speed);
+        bullet.Init(position.ToLocal(), bulletMessage.Rotation, speed);
     }
 
     private void RemovePlayer(string message)
     {
-        Debug.Log("Remove player from message: " + message);
-        if (!int.TryParse(message, out int playerId)) {
-            Debug.LogWarning("[GM] Failed to parse player ID: " + message);
+        if (!RemoveRemotePlayerMessage.TryParse(message, out RemoveRemotePlayerMessage messageData))
+        {
+            Debug.LogError("[GM] Incorrect RemovePlayer message format!");
+
             return;
         }
-        if (!_players.TryGetValue(playerId, out Player player)) {
-            Debug.LogWarning($"Player with ID:{playerId} doesn't exist");
+
+        if (!_players.TryGetValue(messageData.PlayerId, out Player player)) {
+            Debug.LogWarning($"Player with ID:{messageData.PlayerId} doesn't exist");
+
             return;
         }
 
         Destroy(player.gameObject);
-        _players.Remove(playerId);
+        _players.Remove(messageData.PlayerId);
     }
 
     private void OnUdpMessageReceived(string message)
     {
-        string[] playersData = message.Split("!");
+        if (!IncomingUpdUpdateMessage.TryParseMultiline(message, out List<IncomingUpdUpdateMessage> playersData))
+        {
+            Debug.LogError("[GM] Incorrect IncomingUpdUpdateMessage message format: " + message);
 
-        foreach (string playerData in playersData) {
-            if(playerData == string.Empty)
-                continue;
+            return;
+        }
 
-            string[] parts = playerData.Split(";");
-            if (parts.Length < 4) {
-                Debug.LogWarning("[GM] Incorrect udp message format!: " + string.Join(',', parts));
-                continue;
-            }
-            if (!int.TryParse(parts[0], out int playerId)) {
-                Debug.LogWarning("[GM] Failed to parse player ID: " + parts[0]);
-                continue;
-            }
-            if (!int.TryParse(parts[1], out int positionX)) {
-                Debug.LogWarning("[GM] Failed to parse positionX");
-                continue;
-            }
-            if (!int.TryParse(parts[2], out int positionY)) {
-                Debug.LogWarning("[GM] Failed to parse position Y");
-                continue;
-            }
-            if (!int.TryParse(parts[3], out int rotation)) {
-                Debug.LogWarning("[GM] Failed to parse rotation");
+        foreach (IncomingUpdUpdateMessage playerData in playersData) {
+            if (!_players.TryGetValue(playerData.PlayerId, out Player player)) {
+                Debug.LogWarning($"Player with ID:{playerData.PlayerId} doesn't exist");
                 continue;
             }
 
-            if (!_players.TryGetValue(playerId, out Player player)) {
-                Debug.LogWarning($"Player with ID:{playerId} doesn't exist");
-                continue;
-            }
-
-            Vector2Int position = new(positionX, positionY);
-            player.SetPositionAndRotation(position.ToLocal(), rotation);
+            Vector2Int position = new(playerData.PositionX, playerData.PositionY);
+            player.SetPositionAndRotation(position.ToLocal(), playerData.Rotation);
         }
     }
 
     private void InitLocalPlayer(string message)
     {
-        Debug.Log("Init local player from message: " + message);
-        string[] parts = message.Split(";");
-
-        if(parts.Length < 2) {
+        if (!InitLocalPlayerMessage.TryParse(message, out InitLocalPlayerMessage initMessage))
+        {
             Debug.LogWarning("[GM] Incorrect local player init message format!");
             return;
         }
 
-        Vector2Int position = new(int.Parse(parts[0]), int.Parse(parts[1]));
+        Vector2Int position = new(initMessage.PositionX, initMessage.PositionY);
         SpawnLocalPlayer(position.ToLocal(), UIManager.Instance.PlayerTypeSelectionUI.SelectedPlayerType);
+    }
+
+    private void AddRemotePlayer(string message)
+    {
+        Debug.Log("Spawn remote player from message: " + message);
+
+        if (!AddRemotePlayerMessage.TryParse(message, out AddRemotePlayerMessage playerData))
+        {
+            Debug.LogError("[GM] Incorrect AddRemotePlayer message format!");
+
+            return;
+        }
+
+        Vector2Int position = new(playerData.PositionX, playerData.PositionY);
+        SpawnRemotePlayer(position.ToLocal(), playerData.PlayerType, playerData.PlayerId, playerData.PlayerName, playerData.Health);
+    }
+
+    private void InitPlayers(string message)
+    {
+        if (!InitPlayerMessage.TryParseMultiline(message, out List<InitPlayerMessage> initMessages))
+        {
+            Debug.LogError("[GM] Incorrect InitPlayerMessage message format! " + message);
+
+            return;
+        }
+
+        foreach (InitPlayerMessage playerData in initMessages)
+        {
+            SpawnRemotePlayer(new Vector2Int(playerData.PositionX, playerData.PositionY).ToLocal(),
+                playerData.PlayerType, playerData.PlayerId, playerData.PlayerName, playerData.Health);
+        }
+    }
+
+    private void SpawnRemotePlayer(Vector3 position, int playerTypeIndex, int playerId, string playerName, int health)
+    {
+        if (ConnectionManager.Instance.PlayerID == playerId)
+            return;
+
+        if (_players.ContainsKey(playerId)) {
+            Debug.LogWarning($"Player with ID:{playerId} already exist");
+            return;
+        }
+
+        GameObject playerObject = Instantiate(_playerPrefab, _playersParent);
+
+        Player player = playerObject.GetComponent<Player>();
+        player.Init(_playerTypes[playerTypeIndex], playerName, health);
+        player.SetPositionAndRotation(position, 0f);
+        _players[playerId] = player;
     }
 
     private void SpawnLocalPlayer(Vector3 position, int playerTypeIndex)
@@ -341,76 +324,5 @@ public class GameManager : Singleton<GameManager>
         LocalPlayer.SetPositionAndRotation(position, 0f);
         _players[ConnectionManager.Instance.PlayerID] = LocalPlayer;
         _playerCamera.Target.TrackingTarget = LocalPlayer.transform;
-    }
-
-    private void SpawnRemotePlayer(Vector3 position, int playerTypeIndex, int playerId, string playerName, int health)
-    {
-        GameObject playerObject = Instantiate(_playerPrefab, _playersParent);
-
-        Player player = playerObject.GetComponent<Player>();
-        player.Init(_playerTypes[playerTypeIndex], playerName, health);
-        player.SetPositionAndRotation(position, 0f);
-        _players[playerId] = player;
-    }
-
-    private void AddRemotePlayer(string message)
-    {
-        Debug.Log("Spawn remote player from message: " + message);
-
-        if (message == string.Empty)
-            return;
-        string[] parts = message.Split(";");
-        if (!int.TryParse(parts[0], out int playerId)) {
-            Debug.LogWarning("[GM] Failed to parse player ID: " + parts[0]);
-            return;
-        }
-        string playerName = parts[1];
-
-        if (!int.TryParse(parts[2], out int playerTypeIndex)) {
-            Debug.LogWarning("[GM] Failed to parse playerType: " + parts[2]);
-            return;
-        }
-
-        if (!int.TryParse(parts[3], out int positionX)) {
-            Debug.LogWarning("[GM] Failed to parse position X: " + parts[3]);
-            return;
-        }
-
-        if (!int.TryParse(parts[4], out int positionY)) {
-            Debug.LogWarning("[GM] Failed to parse position Y");
-            return;
-        }
-        if (!int.TryParse(parts[5], out int _)) {
-            Debug.LogWarning("[GM] Failed to parse rotation");
-            return;
-        }
-        int health = -1;
-        if(parts.Length > 6) {
-            if (!int.TryParse(parts[6], out health)) {
-                Debug.LogWarning("[GM] Failed to parse player health");
-                return;
-            }
-        }
-
-        if (ConnectionManager.Instance.PlayerID == playerId)
-            return;
-
-        if (_players.ContainsKey(playerId)) {
-            Debug.LogWarning($"Player with ID:{playerId} already exist");
-            return;
-        }
-
-        Vector2Int position = new(positionX, positionY);
-        SpawnRemotePlayer(position.ToLocal(), playerTypeIndex, playerId, playerName, health);
-    }
-
-    private void InitPlayers(string message)
-    {
-        Debug.Log("Init players from message: " + message);
-        string[] playersData = message.Split("!");
-
-        foreach (string playerData in playersData) {
-            AddRemotePlayer(playerData);
-        }
     }
 }

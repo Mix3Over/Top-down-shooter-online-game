@@ -198,8 +198,6 @@ public class ConnectionManager : Singleton<ConnectionManager>
         await UniTask.WaitWhile(() => MasterServerManager.Instance.GameServerPort == null, cancellationToken: _gameServerCts.Token);
         int port = MasterServerManager.Instance.GameServerPort!.Value;
 
-        Debug.Log($"GameServer port: {port}");
-
         // ToDo: IpAddress should be also sent by master server
         DebugConnectionConfig debugConnectionConfig = Resources.Load<DebugConnectionConfig>("DebugConnectionConfig");
         IPAddress ipAddr = IPAddress.Parse(debugConnectionConfig.IpAddress);
@@ -240,7 +238,7 @@ public class ConnectionManager : Singleton<ConnectionManager>
             return false;
         }
 
-        PlayerID = serverInfo.PlayerID;
+        PlayerID = serverInfo.PlayerId;
 
         Debug.Log($"Local player ID: {PlayerID}. GameServer UDP port: {serverInfo.UdpPort}");
 

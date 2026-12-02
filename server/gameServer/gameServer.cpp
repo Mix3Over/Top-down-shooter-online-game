@@ -120,8 +120,11 @@ void onNewTcpMessage(const Connection& connection, const std::string& message) {
 void onNewUdpMessage(char* messageBuffer) {
     using namespace incomingPlayerMessages;
 
-    auto messageParts = split(messageBuffer, fieldSeparator);
-    Type messageType = (Type)std::stoi(messageParts[0].data());
+    Type messageType;
+    std::vector<std::string_view> messageParts;
+    std::string message = std::string(messageBuffer);
+    
+    splitMessage(message, messageParts, messageType);
 
     switch (messageType){
         case Type::UDP_Update: {
@@ -131,6 +134,7 @@ void onNewUdpMessage(char* messageBuffer) {
                 printf("[GameServer] Failed to parse UDP_UpdateMessage: %s\n", messageBuffer);
                 return;
             }
+
             handleMsgUdpUpdate(udpUpdateMessage);
             break;
         }

@@ -4,7 +4,7 @@ namespace GameServer
 {
     public enum IncomingMessageType
     {
-        ServerInfo,
+        GameServerInfo,
         InitLocalPlayer,
         InitPlayers,
         AddRemotePlayer,
@@ -12,8 +12,93 @@ namespace GameServer
         BulletSpawn,
         PlayerHit,
         RemoveBullet,
-        PlayerScores,
+        PlayersScores,
         UpdUpdate
+    }
+
+    [NetworkMessage((int)IncomingMessageType.GameServerInfo)]
+    public partial class GameServerInfoMessage
+    {
+        public int UdpPort;
+        public int PlayerId;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.InitLocalPlayer)]
+    public partial class InitLocalPlayerMessage
+    {
+        public int PositionX;
+        public int PositionY;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.InitPlayers, true)]
+    public partial class InitPlayerMessage
+    {
+        public int PlayerId;
+        public string PlayerName;
+        public int PlayerType;
+        public int PositionX;
+        public int PositionY;
+        public int Rotation;
+        public int Health;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.AddRemotePlayer)]
+    public partial class AddRemotePlayerMessage
+    {
+        public int PlayerId;
+        public string PlayerName;
+        public int PlayerType;
+        public int PositionX;
+        public int PositionY;
+        public int Rotation;
+        public int Health;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.RemoveRemotePlayer)]
+    public partial class RemoveRemotePlayerMessage
+    {
+        public int PlayerId;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.BulletSpawn)]
+    public partial class BulletSpawnMessage
+    {
+        public int BulletId;
+        public int ShooterId;
+        public int PositionX;
+        public int PositionY;
+        public int Rotation;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.PlayerHit)]
+    public partial class PlayerHitMessage
+    {
+        public int PlayerId;
+        public int BulletId;
+        public int Health;
+        public int IsAlive;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.RemoveBullet)]
+    public partial class RemoveBulletMessage
+    {
+        public int BulletId;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.PlayersScores, true)]
+    public partial class PlayersScoresMessage
+    {
+        public int PlayerId;
+        public int Score;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.UpdUpdate, true)]
+    public partial class IncomingUpdUpdateMessage
+    {
+        public int PlayerId;
+        public int PositionX;
+        public int PositionY;
+        public int Rotation;
     }
 
     public enum OutgoingMessageType
@@ -23,10 +108,26 @@ namespace GameServer
         UpdUpdate
     }
 
-    [NetworkMessage((int)IncomingMessageType.ServerInfo)]
-    public partial class GameServerInfoMessage
+    [NetworkMessage((int)OutgoingMessageType.Init)]
+    public partial class InitMessage
     {
-        public int UdpPort;
+        public int LocalUdpPort;
+        public string PlayerName;
+        public int PlayerType;
+    }
+
+    [NetworkMessage((int)OutgoingMessageType.Shoot)]
+    public partial class ShootMessage
+    {
+    }
+
+    [NetworkMessage((int)OutgoingMessageType.UpdUpdate)]
+    public partial class OutgoingUpdUpdateMessage
+    {
         public int PlayerID;
+        public int MoveX;
+        public int MoveY;
+        public int Rotation;
+        public int IsShooting;
     }
 }
