@@ -18,10 +18,10 @@ public class ConnectionManager : Singleton<ConnectionManager>
 
     private const int TimeoutSeconds = 3;
 
-    private Socket _masterTcpSocket;
-    private Socket _gameTcpSocket;
+    private GnsConnection _masterTcpSocket;
+    private GnsConnection _gameTcpSocket;
 
-    private UdpClient _udpClient;
+    private GnsConnection _udpClient;
 
     private CancellationTokenSource _masterServerDisconnectCts;
     private CancellationTokenSource _gameServerDisconnectCts;
@@ -184,7 +184,7 @@ public class ConnectionManager : Singleton<ConnectionManager>
 
         Debug.Log($"Local player ID: {playerID}. GameServer UDP port: {udpPort}");
 
-        NetworkService.CreateUdpClient(ipAddr, udpPort, out _udpClient, out int udpLocalPort);
+        NetworkService.CreateUdpClient(_gameTcpSocket, out _udpClient, out int udpLocalPort);
         UdpLocalPort = udpLocalPort;
 
         _lastMessageReceivedTime = Time.time;
@@ -219,7 +219,7 @@ public class ConnectionManager : Singleton<ConnectionManager>
 
     public async void UdpSendMessageToGameServer(string message)
     {
-        await NetworkService.SendMessageAsync(_udpClient, message);
+        await NetworkService.SendUdpMessageAsync(_udpClient, message);
     }
 
     public void DisconnectGameServer(bool openUI = true)

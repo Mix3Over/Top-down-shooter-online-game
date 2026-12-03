@@ -1,0 +1,5 @@
+out
+*.plist
+build
+.cache
+.vscode

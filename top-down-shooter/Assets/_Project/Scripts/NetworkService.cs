@@ -1,11 +1,14 @@
 using System;
+using System.Diagnostics;
 using System.Net;
-using System.Net.Sockets;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using UnityEngine;
+using Debug = UnityEngine.Debug;
 
+// All messages go through GameNetworkingSockets (GNS):
+//   "Tcp" functions -> reliable GNS messages
+//   "Udp" functions -> unreliable GNS messages on the same game server connection
+// Function names are the same as in the TCP/UDP version, so ConnectionManager barely changes.
 public static class NetworkService
 {
     public enum FailReason
@@ -18,7 +21,7 @@ public static class NetworkService
     public struct CreateSocketResult
     {
         public readonly bool Success;
-        public readonly Socket Socket;
+        public readonly GnsConnection Socket;
         public readonly FailReason FailReason;
         public readonly string ErrorMessage;
 
@@ -30,7 +33,7 @@ public static class NetworkService
             ErrorMessage = errorMessage;
         }
 
-        public CreateSocketResult(Socket socket)
+        public CreateSocketResult(GnsConnection socket)
         {
             Success = true;
             Socket = socket;
@@ -41,145 +44,120 @@ public static class NetworkService
 
     public static async Task<CreateSocketResult> CreateTcpSocket(IPAddress ipAddr, int port, float timeout, CancellationToken cancellationToken)
     {
-        IPEndPoint ipEndPoint = new(ipAddr, port);
+        GnsConnection socket = new();
 
-        Socket socket = new(ipEndPoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        if (!socket.Connect(ipAddr.ToString(), (ushort)port, out string error))
+            return new CreateSocketResult(FailReason.Unknown, error);
 
-        Task connectTask = socket.ConnectAsync(ipEndPoint);
-        Task timeoutTask = Task.Delay(TimeSpan.FromSeconds(timeout), cancellationToken: cancellationToken);
+        Stopwatch stopwatch = Stopwatch.StartNew();
 
-        try
+        while (!socket.IsConnected)
         {
-            Task finished = await Task.WhenAny(connectTask, timeoutTask);
+            socket.Update();
 
-            if (finished == timeoutTask){
-                socket.Dispose();
+            if (socket.State == GnsConnection.ConnectionState.Disconnected)
+            {
+                socket.Close();
+                return new CreateSocketResult(FailReason.Unknown, socket.EndReason);
+            }
+            if (cancellationToken.IsCancellationRequested)
+            {
+                socket.Close();
+                return new CreateSocketResult(FailReason.Canceled);
+            }
+            if (stopwatch.Elapsed.TotalSeconds > timeout)
+            {
+                socket.Close();
                 return new CreateSocketResult(FailReason.Timeout);
             }
 
-            await connectTask;
-        }
-        catch (OperationCanceledException)
-        {
-            socket.Dispose();
-            return new CreateSocketResult(FailReason.Canceled);
-        }
-        catch (Exception ex) {
-            socket.Dispose();
-            return new CreateSocketResult(FailReason.Unknown, ex.Message);
-        }
-
-        if (!socket.Connected)
-        {
-            return new CreateSocketResult(FailReason.Unknown);
+            await Task.Yield();
         }
 
         return new CreateSocketResult(socket);
     }
 
-    public static void CreateUdpClient(IPAddress ipAddr, int port, out UdpClient udpClient, out int localUdpPort)
+    // No separate UDP socket any more: unreliable messages use the game server connection
+    public static void CreateUdpClient(GnsConnection gameConnection, out GnsConnection udpClient, out int localUdpPort)
     {
-        udpClient = new UdpClient();
-        udpClient.Connect(ipAddr.ToString(), port);
-
-        IPEndPoint localEndPoint = (IPEndPoint)udpClient.Client.LocalEndPoint;
-        localUdpPort = localEndPoint.Port;
+        udpClient = gameConnection;
+        localUdpPort = 0;
     }
 
-    public static async void StartUdpLoopAsync(UdpClient udpClient, Action<string> onMessageReceived, CancellationToken cancellationToken)
+    public static async void StartUdpLoopAsync(GnsConnection udpClient, Action<string> onMessageReceived, CancellationToken cancellationToken)
     {
         Debug.Log("[UDP] Start read");
 
-        while (!cancellationToken.IsCancellationRequested)
+        while (!cancellationToken.IsCancellationRequested && udpClient.State == GnsConnection.ConnectionState.Connected)
         {
-            try
-            {
-                UdpReceiveResult result = await udpClient.ReceiveAsync();
-                string msg = Encoding.UTF8.GetString(result.Buffer).TrimEnd('~');
-                onMessageReceived?.Invoke(msg);
-            }
-            catch when (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError("[UDP] Read exception: " + ex.Message);
-            }
+            udpClient.Update();
+
+            while (udpClient.TryReceive(false, out GnsMessage message))
+                onMessageReceived?.Invoke(message.Text.TrimEnd('~'));
+
+            await Task.Yield();
         }
         Debug.Log("[UDP] End read");
     }
 
-    public static async void StartTcpLoopAsync(Socket socket, Action<string> onMessageReceived, Action onDisconnected, CancellationToken cancellationToken)
+    public static async void StartTcpLoopAsync(GnsConnection socket, Action<string> onMessageReceived, Action onDisconnected, CancellationToken cancellationToken)
     {
         Debug.Log("[TCP] Started read loop...");
-        string message = "";
 
-        while (true) {
-            try {
-                while (message.IndexOf('~') == -1) {
-                    string part = await WaitForMessageAsync(socket, cancellationToken);
-                    Debug.Log("[TCP] Received part: " + part);
-                    if (part == string.Empty) {
-                        onDisconnected?.Invoke();
-                        return;
-                    }
-                    message += part;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            socket.Update();
+
+            while (socket.TryReceive(true, out GnsMessage message))
+            {
+                foreach (string messageToProcess in message.Text.Split('~', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    Debug.Log("[TCP] Received: " + messageToProcess);
+                    onMessageReceived?.Invoke(messageToProcess);
                 }
-                string messageToProcess = message[..message.IndexOf('~')];
-
-                if(message.IndexOf('~') + 1 >= message.Length)
-                    message = "";
-                else
-                    message = message[(message.IndexOf('~') + 1)..];
-
-                Debug.Log("[TCP] Received: " + messageToProcess);
-                onMessageReceived?.Invoke(messageToProcess);
             }
-            catch (SocketException ex) {
-                Debug.LogError("[TCP] Socket exception: " + ex.Message);
+
+            if (socket.State == GnsConnection.ConnectionState.Disconnected)
+            {
+                Debug.Log("[TCP] Disconnected: " + socket.EndReason);
+                onDisconnected?.Invoke();
+                return;
             }
+
+            await Task.Yield();
         }
     }
 
-    public static async Task SendMessageAsync(Socket socket, string message)
+    public static Task SendMessageAsync(GnsConnection socket, string message)
     {
         message += '~';
-        byte[] messageBytes = Encoding.UTF8.GetBytes(message);
-        _ = await socket.SendAsync(messageBytes, SocketFlags.None);
+        socket?.SendReliable(message);
         Debug.Log($"[TCP] Sent message: \"{message}\"");
+        return Task.CompletedTask;
     }
 
-    public static async Task SendMessageAsync(UdpClient udpClient, string message)
+    public static Task SendUdpMessageAsync(GnsConnection udpClient, string message)
     {
-        byte[] data = Encoding.UTF8.GetBytes(message);
-        await udpClient.SendAsync(data, data.Length);
+        udpClient?.SendUnreliable(message);
+        return Task.CompletedTask;
     }
 
-    public static async Task<string> WaitForMessageAsync(Socket socket, CancellationToken token)
+    public static async Task<string> WaitForMessageAsync(GnsConnection socket, CancellationToken token)
     {
-        try
+        while (!token.IsCancellationRequested && socket.State == GnsConnection.ConnectionState.Connected)
         {
-            byte[] buffer = new byte[1_024];
-            int received = await socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken: token);
+            socket.Update();
 
-            return Encoding.UTF8.GetString(buffer, 0, received);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) {
-            Debug.LogError("[TCP] Read exception: " + ex.Message);
+            if (socket.TryReceive(true, out GnsMessage message))
+                return message.Text;
+
+            await Task.Yield();
         }
         return string.Empty;
     }
 
-    public static void CloseSocket(Socket socket)
+    public static void CloseSocket(GnsConnection socket)
     {
-        if (socket == null)
-            return;
-
-        if(socket.Connected)
-            socket.Shutdown(SocketShutdown.Both);
-        socket.Close();
-        socket.Dispose();
+        socket?.Close();
     }
 }

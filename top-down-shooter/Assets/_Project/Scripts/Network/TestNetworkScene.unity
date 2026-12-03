@@ -150,7 +150,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::GnsTestClient
   serverIp: '172.29.53.167 '
-  serverPort: 7777
+  serverPort: 27015
 --- !u!4 &155257444
 Transform:
   m_ObjectHideFlags: 0
