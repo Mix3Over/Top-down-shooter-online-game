@@ -114,8 +114,10 @@ void onNewTcpMessage(const Connection& connection, const std::string& message) {
 
     Player& player = connectionToPlayerMap[&connection];
 
-    auto messageParts = split(message, fieldSeparator);
-    Type messageType = (Type)std::stoi(messageParts[0].data());
+    Type messageType;
+    std::vector<std::string_view> messageParts;
+    
+    splitMessage(message, messageParts, messageType);
 
     switch (messageType){
         case Type::StartGame: {

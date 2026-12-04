@@ -1,17 +1,10 @@
 using System;
 using System.Collections.Generic;
+using MasterServer;
 using UnityEngine;
 
 public class MasterServerManager : Singleton<MasterServerManager>
 {
-    private enum IncomingMessageType
-    {
-        Heartbeat,
-        PlayerInfo,
-        PlayerCount,
-        GameServerInfo
-    }
-
     public static event Action PlayerCountChanged;
 
     public int? PlayerAccountId { get; private set; }
@@ -61,19 +54,16 @@ public class MasterServerManager : Singleton<MasterServerManager>
 
     private void OnMessageReceived(string message)
     {
-        string[] parts = message.Split(";");
+        string[] parts = message.Split("!");
 
-        if (parts.Length < 1) {
+        if (parts.Length < 1 || !int.TryParse(parts[0], out int messageType)) {
             Debug.LogWarning("Incorrect message format: " + message);
             return;
         }
 
-        string trimmedMessage = message[1..].Trim(';');
-        int.TryParse(parts[0], out int messageType);
-
         if (_incomingMessagesHandlers.ContainsKey((IncomingMessageType)messageType))
         {
-            _incomingMessagesHandlers[(IncomingMessageType)messageType]?.Invoke(trimmedMessage);
+            _incomingMessagesHandlers[(IncomingMessageType)messageType]?.Invoke(message);
         }
         else
         {
@@ -85,7 +75,7 @@ public class MasterServerManager : Singleton<MasterServerManager>
     {
         Debug.Log($"Received init message: {message}");
 
-        if (!int.TryParse(message, out int playerId))
+        if (!PlayerInfoMessage.TryParse(message, out PlayerInfoMessage playerInfoMessage))
         {
             Debug.LogError("Failed to parse PlayerAccountId: " + message);
             return;
@@ -96,33 +86,33 @@ public class MasterServerManager : Singleton<MasterServerManager>
             Debug.LogWarning("PlayerAccountId is already set to: " + PlayerAccountId);
         }
 
-        PlayerAccountId = playerId;
+        PlayerAccountId = playerInfoMessage.PlayerId;
     }
 
     private void HandlePlayerCountMessage(string message)
     {
         Debug.Log($"Received init message: {message}");
 
-        if (!int.TryParse(message, out int playersCount))
+        if (!PlayersCountMessage.TryParse(message, out PlayersCountMessage playersCountMessage))
         {
-            Debug.LogError("Failed to parse PlayerAccountId: " + message);
+            Debug.LogError("Failed to parse PlayersCountMessage: " + message);
             return;
         }
 
-        PlayersCount = playersCount;
+        PlayersCount = playersCountMessage.PlayersCount;
         PlayerCountChanged?.Invoke();
     }
 
     private void HandleGameServerInfoMessage(string message)
     {
-        if (!int.TryParse(message, out int port))
+        if (!GameServerInfo.TryParse(message, out GameServerInfo gameServerInfo))
         {
             Debug.Log($"Incorrect GameServerInfo message format. Message: {message}");
             ConnectionManager.Instance.DisconnectGameServer();
             return;
         }
 
-        Debug.Log($"GameServer port: {port}");
-        GameServerPort = port;
+        Debug.Log($"GameServer port: {gameServerInfo.Port}");
+        GameServerPort = gameServerInfo.Port;
     }
 }

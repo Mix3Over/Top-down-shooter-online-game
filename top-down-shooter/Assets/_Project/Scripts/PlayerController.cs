@@ -1,3 +1,4 @@
+using GameServer;
 using UnityEngine;
 
 [RequireComponent(typeof(Player))]
@@ -65,17 +66,15 @@ public class PlayerController : MonoBehaviour
         int moveX = Mathf.RoundToInt(normalizedMove.x * 100f);
         int moveY = Mathf.RoundToInt(normalizedMove.y * 100f);
         int rotation = CalculateTargetRotation();
-        int shootFlag = _isShooting ? 1 : 0;
 
-        ConnectionManager.Instance.SendMessageToGameServer(
-             $"{(int)GameManager.OutgoingMessageType.UpdUpdate};" +
-             $"{ConnectionManager.Instance.PlayerID};" +
-             $"{moveX};" +
-             $"{moveY};" +
-             $"{rotation};" +
-             $"{shootFlag};",
-             reliable: false
-             );
+        OutgoingUpdUpdateMessage updUpdateMessage = new(
+            playerID: ConnectionManager.Instance.PlayerID,
+            moveX: moveX,
+            moveY: moveY,
+            rotation: rotation,
+            isShooting: _isShooting ? 1 : 0);
+
+        ConnectionManager.Instance.SendMessageToGameServer(updUpdateMessage.ToString(), reliable: false);
     }
 
     private int CalculateTargetRotation()

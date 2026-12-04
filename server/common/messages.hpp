@@ -14,7 +14,7 @@ struct OutgoingMessage {
         std::string message;
 
         if constexpr (requires { DerivedType::MessageType; }) {
-            message += std::to_string(static_cast<int>(DerivedType::MessageType)) + fieldSeparator;
+            message += std::to_string(static_cast<int>(DerivedType::MessageType)) + recordSeparator;
         }
 
         std::apply([&](const auto&... f) {
@@ -40,7 +40,7 @@ private:
 template <typename DerivedType, typename RecordType>
 struct OutgoingMultilineMessage {
     std::string Build() const {
-        std::string message = std::to_string(static_cast<int>(DerivedType::MessageType)) + fieldSeparator;
+        std::string message = std::to_string(static_cast<int>(DerivedType::MessageType)) + recordSeparator;
 
         for (const auto& record : records) {
             message += record.Build() + recordSeparator;
@@ -64,7 +64,7 @@ struct OutgoingMultilineMessage {
 template <typename DerivedType>
 struct IncomingMessage {
     bool TryParse(const std::vector<std::string_view>& parts) {
-        size_t index = 1; // Skip message type
+        size_t index = 0;
         bool success = true;
 
         std::apply([&](auto&... f) {
@@ -115,6 +115,8 @@ inline std::vector<std::string_view> split(std::string_view s, char delim) {
 
 template <typename MessageType>
 void splitMessage(const std::string& message, std::vector<std::string_view>& parts, MessageType& messageType) {
-    parts = split(message, fieldSeparator);
-    messageType = (MessageType)std::stoi(parts[0].data());
+    std::vector<std::string_view> typeAndMessage = split(message, recordSeparator);
+
+    parts = split(typeAndMessage[1], fieldSeparator);
+    messageType = (MessageType)std::stoi(typeAndMessage[0].data());
 }

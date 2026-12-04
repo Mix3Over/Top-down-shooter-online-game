@@ -277,6 +277,8 @@ void ConnectionService::handleUdpMessages(){
             break;
         }
         
+        buffer[count] = '\0';
+        
         if(onNewUdpMessage != nullptr){
             try{
                 onNewUdpMessage(buffer);

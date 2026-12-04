@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using GameServer;
+using MasterServer;
 using UnityEngine;
 
 using CreateSocketResult = NetworkService.CreateSocketResult;
@@ -190,12 +192,11 @@ public class ConnectionManager : Singleton<ConnectionManager>
 
         UIManager.Instance.InfoUI.Open($"Hello {playerName}!\nWaiting for game server connection info", "Cancel", _gameServerCts.Cancel);
 
-        SendMessageToMasterServer($"0;{(int)GameManager.SelectedGameType};");
+        StartGameMessage startGameMessage = new(gameType: (int)GameManager.SelectedGameType);
+        SendMessageToMasterServer(startGameMessage.ToString());
 
         await UniTask.WaitWhile(() => MasterServerManager.Instance.GameServerPort == null, cancellationToken: _gameServerCts.Token);
         int port = MasterServerManager.Instance.GameServerPort!.Value;
-
-        Debug.Log($"GameServer port: {port}");
 
         // ToDo: IpAddress should be also sent by master server
         DebugConnectionConfig debugConnectionConfig = Resources.Load<DebugConnectionConfig>("DebugConnectionConfig");
@@ -230,26 +231,18 @@ public class ConnectionManager : Singleton<ConnectionManager>
 
         Debug.Log("Connected to GameServer via TCP");
         string message = await NetworkService.WaitForMessageAsync(_gameTcpSocket, _gameServerCts.Token);
-        string[] messageParts = message.Trim('~').Split(';');
 
-        if (messageParts.Length != 3 || !int.TryParse(messageParts[0], out int messageType) || messageType != (int)GameManager.IncomingMessageType.ServerInfo) {
+        if (!GameServerInfoMessage.TryParse(message, out GameServerInfoMessage serverInfo))
+        {
             Debug.LogError("Incorrect ServerInfo message format: " +  message);
             return false;
         }
-        if (!int.TryParse(messageParts[1], out int udpPort)) {
-            Debug.LogError("Failed parsing a UDP port: " +  messageParts[0]);
-            return false;
-        }
-        if (!int.TryParse(messageParts[2], out int playerID)) {
-            Debug.LogError("Failed parsing a playerID: " + messageParts[1]);
-            return false;
-        }
 
-        PlayerID = playerID;
+        PlayerID = serverInfo.PlayerId;
 
-        Debug.Log($"Local player ID: {playerID}. GameServer UDP port: {udpPort}");
+        Debug.Log($"Local player ID: {PlayerID}. GameServer UDP port: {serverInfo.UdpPort}");
 
-        NetworkService.CreateUdpClient(ipAddr, udpPort, out _gameUdpClient, out int udpLocalPort);
+        NetworkService.CreateUdpClient(ipAddr, serverInfo.UdpPort, out _gameUdpClient, out int udpLocalPort);
         LocalUdpPort = udpLocalPort;
 
         _lastGameMessageTime = Time.time;
