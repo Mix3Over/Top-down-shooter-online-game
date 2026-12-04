@@ -1,20 +1,37 @@
 using TMPro;
 using UnityEngine;
+using UnityEngine.UI;
 
 public class MainMenuUI : UIWindow
 {
     [field: SerializeField] public LobbyUI LobbyUI { get; private set; }
+    [field: SerializeField] public LoginUI LoginUI { get; private set; }
+    [field: SerializeField] public AccountUI AccountUI { get; private set; }
 
     [SerializeField] private TMP_Text _activePlayersCountText;
+    [SerializeField] private TMP_Text _playerNameText;
+    [SerializeField] private Button _accountButton;
+
+    protected override void Awake()
+    {
+        base.Awake();
+        _accountButton.onClick.AddListener(OnAccountButton);
+    }
 
     private void OnEnable()
     {
         MasterServerManager.PlayerCountChanged += UpdatePlayersCount;
+        AccountManager.NameChanged += UpdatePlayerName;
+        AccountManager.LoggedIn += OnLoggedIn;
+        AccountManager.LoggedOut += OnLoggedOut;
     }
 
     private void OnDisable()
     {
         MasterServerManager.PlayerCountChanged -= UpdatePlayersCount;
+        AccountManager.NameChanged -= UpdatePlayerName;
+        AccountManager.LoggedIn -= OnLoggedIn;
+        AccountManager.LoggedOut -= OnLoggedOut;
     }
 
     public override void Open()
@@ -22,10 +39,54 @@ public class MainMenuUI : UIWindow
         base.Open();
         LobbyUI.Open();
         UpdatePlayersCount();
+        UpdatePlayerName();
+
+        if (AccountManager.Instance == null || AccountManager.Instance.IsLoggedIn)
+            return;
+
+        bool waitingForAutoLogin = AccountManager.Instance.HasSavedSession &&
+            (AccountManager.Instance.IsAutoLoggingIn ||
+             ConnectionManager.Instance == null ||
+             !ConnectionManager.Instance.IsConnectedToMasterServer);
+
+        if (!waitingForAutoLogin)
+        {
+            LoginUI.Open();
+        }
+    }
+
+    private void OnAccountButton()
+    {
+        if (AccountManager.Instance != null && AccountManager.Instance.IsLoggedIn)
+        {
+            AccountUI?.Open();
+        }
+        else
+        {
+            LoginUI?.Open();
+        }
+    }
+
+    private void OnLoggedIn()
+    {
+        LoginUI?.Close();
+        UpdatePlayerName();
+    }
+
+    private void OnLoggedOut()
+    {
+        AccountUI?.Close();
+        UpdatePlayerName();
+        LoginUI?.Open();
     }
 
     private void UpdatePlayersCount()
     {
         _activePlayersCountText.text = $"Players online: {MasterServerManager.Instance.PlayersCount}";
+    }
+
+    private void UpdatePlayerName()
+    {
+        _playerNameText.text = AccountManager.Instance != null ? AccountManager.Instance.PlayerName : string.Empty;
     }
 }

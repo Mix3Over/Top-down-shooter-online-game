@@ -45,9 +45,9 @@ struct OutgoingMultilineMessage {
         for (const auto& record : records) {
             message += record.Build() + recordSeparator;
         }
-        
+
         if(message.size() > 0) {
-            message.pop_back(); 
+            message.pop_back();
         }
 
         return message;
@@ -78,22 +78,22 @@ private:
 
     template <typename T>
     static bool ParseField(const std::vector<std::string_view>& parts, size_t i, T& field) {
-        if (i >= parts.size()) 
+        if (i >= parts.size())
             return false;
 
         const auto& s = parts[i];
         auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), field);
-        
+
         return ec == std::errc{} && ptr == s.data() + s.size();
     }
 
     static bool ParseField(const std::vector<std::string_view>& parts, size_t i, std::string& field) {
-        if (i >= parts.size()) 
+        if (i >= parts.size())
             return false;
 
         try {
             field = std::string(parts[i]);
-        } 
+        }
         catch (...) {
             return false;
         }
@@ -117,6 +117,23 @@ template <typename MessageType>
 void splitMessage(const std::string& message, std::vector<std::string_view>& parts, MessageType& messageType) {
     std::vector<std::string_view> typeAndMessage = split(message, recordSeparator);
 
-    parts = split(typeAndMessage[1], fieldSeparator);
-    messageType = (MessageType)std::stoi(typeAndMessage[0].data());
+    parts.clear();
+    messageType = static_cast<MessageType>(-1);
+
+    if (typeAndMessage.empty()) {
+        return;
+    }
+
+    int rawType = -1;
+    const auto& typeStr = typeAndMessage[0];
+    auto [ptr, ec] = std::from_chars(typeStr.data(), typeStr.data() + typeStr.size(), rawType);
+    if (ec != std::errc{} || ptr != typeStr.data() + typeStr.size()) {
+        return;
+    }
+
+    messageType = static_cast<MessageType>(rawType);
+
+    if (typeAndMessage.size() >= 2) {
+        parts = split(typeAndMessage[1], fieldSeparator);
+    }
 }

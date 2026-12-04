@@ -24,6 +24,11 @@ public class MasterServerManager : Singleton<MasterServerManager>
             { IncomingMessageType.Heartbeat, null },
             { IncomingMessageType.PlayerCount, HandlePlayerCountMessage },
             { IncomingMessageType.GameServerInfo, HandleGameServerInfoMessage },
+            { IncomingMessageType.CreateAccountResponse, HandleCreateAccountResponseMessage },
+            { IncomingMessageType.LoginResponse, HandleLoginResponseMessage },
+            { IncomingMessageType.LogoutResponse, HandleLogoutResponseMessage },
+            { IncomingMessageType.ChangeNameResponse, HandleChangeNameResponseMessage },
+            { IncomingMessageType.DeleteAccountResponse, HandleDeleteAccountResponseMessage }
         };
     }
 
@@ -114,5 +119,65 @@ public class MasterServerManager : Singleton<MasterServerManager>
 
         Debug.Log($"GameServer port: {gameServerInfo.Port}");
         GameServerPort = gameServerInfo.Port;
+    }
+
+    private static void HandleCreateAccountResponseMessage(string message)
+    {
+        if (!CreateAccountResponseMessage.TryParse(message, out CreateAccountResponseMessage response))
+        {
+            Debug.LogError("Failed to parse CreateAccountResponseMessage: " + message);
+            AccountManager.Instance.OnCreateAccountResponse(AccountErrorCode.UnknownError, string.Empty, string.Empty);
+            return;
+        }
+
+        AccountManager.Instance.OnCreateAccountResponse((AccountErrorCode)response.ErrorCode, response.SessionToken, response.PlayerName);
+    }
+
+    private static void HandleLoginResponseMessage(string message)
+    {
+        if (!LoginResponseMessage.TryParse(message, out LoginResponseMessage response))
+        {
+            Debug.LogError("Failed to parse LoginResponseMessage: " + message);
+            AccountManager.Instance.OnLoginResponse(AccountErrorCode.UnknownError, string.Empty, string.Empty);
+            return;
+        }
+
+        AccountManager.Instance.OnLoginResponse((AccountErrorCode)response.ErrorCode, response.SessionToken, response.PlayerName);
+    }
+
+    private static void HandleLogoutResponseMessage(string message)
+    {
+        if (!LogoutResponseMessage.TryParse(message, out LogoutResponseMessage response))
+        {
+            Debug.LogError("Failed to parse LogoutResponseMessage: " + message);
+            AccountManager.Instance.OnLogoutResponse(AccountErrorCode.UnknownError);
+            return;
+        }
+
+        AccountManager.Instance.OnLogoutResponse((AccountErrorCode)response.ErrorCode);
+    }
+
+    private static void HandleChangeNameResponseMessage(string message)
+    {
+        if (!ChangeNameResponseMessage.TryParse(message, out ChangeNameResponseMessage response))
+        {
+            Debug.LogError("Failed to parse ChangeNameResponseMessage: " + message);
+            AccountManager.Instance.OnNameChangedResponse(AccountErrorCode.UnknownError, string.Empty);
+            return;
+        }
+
+        AccountManager.Instance.OnNameChangedResponse((AccountErrorCode)response.ErrorCode, response.NewName);
+    }
+
+    private static void HandleDeleteAccountResponseMessage(string message)
+    {
+        if (!DeleteAccountResponseMessage.TryParse(message, out DeleteAccountResponseMessage response))
+        {
+            Debug.LogError("Failed to parse DeleteAccountResponseMessage: " + message);
+            AccountManager.Instance.OnDeleteAccountResponse(AccountErrorCode.UnknownError);
+            return;
+        }
+
+        AccountManager.Instance.OnDeleteAccountResponse((AccountErrorCode)response.ErrorCode);
     }
 }

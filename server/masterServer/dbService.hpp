@@ -1,6 +1,10 @@
+#pragma once
+
 #include <string_view>
 #include <string>
 #include <sqlite3.h>
+
+#include "outgoingMessages.hpp"
 
 class dbPlayerData{
     public:
@@ -21,12 +25,12 @@ class dbService{
 
         bool initialize();
 
-        bool createAccount(std::string_view login, std::string_view password);
-        bool login_password(std::string_view login, std::string_view password, std::string& sessionToken, int& playerId);
-        bool login_sessionToken(std::string_view login, std::string_view sessionToken, int& playerId);
+        outgoingMessages::AccountErrorCode createAccount(std::string_view login, std::string_view password);
+        outgoingMessages::AccountErrorCode login_password(std::string_view login, std::string_view password, std::string& sessionToken, int& playerId);
+        outgoingMessages::AccountErrorCode login_sessionToken(std::string_view login, std::string_view sessionToken, int& playerId);
 
-        bool logout(int playerId, std::string_view sessionToken);
-        bool deleteAccount(std::string_view sessionToken, std::string_view password);
+        outgoingMessages::AccountErrorCode logout(int playerId, std::string_view sessionToken);
+        outgoingMessages::AccountErrorCode deleteAccount(std::string_view sessionToken, std::string_view password);
 
         bool getPlayerData(int playerId, dbPlayerData& playerData);
         bool setPlayerData(int playerId, const dbPlayerData& playerData);

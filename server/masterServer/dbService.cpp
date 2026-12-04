@@ -1,11 +1,15 @@
 #include <sqlite3.h>
+#include <cstdint>
 #include <cstdio>
+#include <random>
 #include <string>
 
 #include "dbService.hpp"
 
 #define DATABASE_FILE_NAME "game.db"
 #define SESSION_LIFETIME_SECONDS "604800" // 7 days
+
+using outgoingMessages::AccountErrorCode;
 
 struct StmtScope {
     sqlite3_stmt* s;
@@ -18,6 +22,11 @@ struct StmtScope {
 
 static bool bindText(sqlite3_stmt* stmt, int index, std::string_view text) {
     return sqlite3_bind_text(stmt, index, text.data(), static_cast<int>(text.size()), SQLITE_TRANSIENT) == SQLITE_OK;
+}
+
+// Tylko dla testów
+static std::string generateSessionToken(int playerId) {
+    return std::to_string(playerId);
 }
 
 static bool exec_sql(sqlite3* db, const std::string& sql) {
@@ -50,7 +59,7 @@ dbService::~dbService() {
     sqlite3_finalize(stmtLogout);
     sqlite3_finalize(stmtDeleteAccount);
 
-    if (db) 
+    if (db)
         sqlite3_close(db);
 }
 
@@ -99,7 +108,7 @@ bool dbService::initialize(){
         "   FOREIGN KEY (player_id) REFERENCES PlayerLoginData(id) ON DELETE CASCADE"
         ");";
 
-    if (!exec_sql(db, createLoginTable) 
+    if (!exec_sql(db, createLoginTable)
         || !exec_sql(db, createPlayerTable)
         || !exec_sql(db, createSessionTable)) {
 
@@ -130,20 +139,20 @@ bool dbService::initialize(){
         "INSERT INTO PlayerLoginData (login, password) VALUES (?, ?);"
     ))
         return false;
- 
+
     if(!prepareStmt(
         db, stmtCreatePlayerData,
         "INSERT INTO PlayerData (id, name) "
         "SELECT id, login FROM PlayerLoginData WHERE login = ?;"
     ))
         return false;
- 
+
     if(!prepareStmt(
         db, stmtLoginPassword,
         "SELECT id FROM PlayerLoginData WHERE login = ? AND password = ?;"
     ))
         return false;
- 
+
     if(!prepareStmt(
         db, stmtLoginSessionToken,
         "SELECT s.player_id "
@@ -151,232 +160,238 @@ bool dbService::initialize(){
         "WHERE l.login = ? AND s.token = ?;"
     ))
         return false;
- 
+
     if(!prepareStmt(
         db, stmtSaveSessionToken,
         "INSERT OR REPLACE INTO PlayerSessions (token, player_id, expires_at) "
         "VALUES (?, ?, CAST(strftime('%s', 'now') AS INTEGER) + " SESSION_LIFETIME_SECONDS ");"
     ))
         return false;
- 
+
     if(!prepareStmt(
         db, stmtLogout,
         "DELETE FROM PlayerSessions WHERE player_id = ? AND token = ?;"
     ))
         return false;
- 
+
     if(!prepareStmt(
         db, stmtDeleteAccount,
         "DELETE FROM PlayerLoginData "
         "WHERE password = ? AND id = (SELECT player_id FROM PlayerSessions WHERE token = ?);"
     ))
         return false;
- 
+
     if(!prepareStmt(
         db, stmtClearExpiredTokens,
         "DELETE FROM PlayerSessions "
         "WHERE expires_at <= CAST(strftime('%s', 'now') AS INTEGER);"
     ))
         return false;
- 
+
     return true;
 }
 
-bool dbService::createAccount(std::string_view login, std::string_view password){
+AccountErrorCode dbService::createAccount(std::string_view login, std::string_view password){
     if (login.empty() || password.empty()) {
         printf("createAccount failed: login and password cannot be empty\n");
-        return false;
+        return AccountErrorCode::InvalidFormat;
     }
- 
+
     if(sqlite3_exec(db, "BEGIN;", nullptr, nullptr, nullptr) != SQLITE_OK){
         printf("createAccount failed: %s\n", sqlite3_errmsg(db));
-        return false;
+        return AccountErrorCode::UnknownError;
     }
- 
+
     StmtScope scopeCreateAccount(stmtCreateAccount);
     StmtScope scopePlayerData(stmtCreatePlayerData);
- 
+
     if (!bindText(stmtCreateAccount, 1, login) || !bindText(stmtCreateAccount, 2, password)){
         sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
-        return false;
+        return AccountErrorCode::UnknownError;
     }
- 
+
     int result = sqlite3_step(stmtCreateAccount);
     if (result == SQLITE_CONSTRAINT) {
-        printf("createAccount failed: login '%s' is already taken\n", login.data());
+        printf("createAccount failed: login '%.*s' is already taken\n",
+            static_cast<int>(login.size()), login.data());
         sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
-        return false;
+        return AccountErrorCode::UsernameTaken;
     }
     if (result != SQLITE_DONE) {
         printf("createAccount failed: %s\n", sqlite3_errmsg(db));
         sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
-        return false;
+        return AccountErrorCode::UnknownError;
     }
- 
+
     if (!bindText(stmtCreatePlayerData, 1, login)){
         sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
-        return false;
+        return AccountErrorCode::UnknownError;
     }
- 
+
     if (sqlite3_step(stmtCreatePlayerData) != SQLITE_DONE) {
         printf("createAccount failed: %s\n", sqlite3_errmsg(db));
         sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
-        return false;
+        return AccountErrorCode::UnknownError;
     }
- 
-    return sqlite3_exec(db, "COMMIT;", nullptr, nullptr, nullptr) == SQLITE_OK;
+
+    if (sqlite3_exec(db, "COMMIT;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        printf("createAccount commit failed: %s\n", sqlite3_errmsg(db));
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return AccountErrorCode::UnknownError;
+    }
+
+    return AccountErrorCode::None;
 }
 
-bool dbService::login_password(std::string_view login, std::string_view password, std::string& sessionToken, int& playerId){
-    
+AccountErrorCode dbService::login_password(std::string_view login, std::string_view password, std::string& sessionToken, int& playerId){
     playerId = -1;
+    sessionToken.clear();
     int foundId = 0;
- 
+
     {
         StmtScope scope(stmtLoginPassword);
- 
+
         if (!bindText(stmtLoginPassword, 1, login) || !bindText(stmtLoginPassword, 2, password))
-            return false;
- 
+            return AccountErrorCode::UnknownError;
+
         int result = sqlite3_step(stmtLoginPassword);
         if (result == SQLITE_DONE) {
             printf("login_password failed: wrong login or password\n");
-            return false;
+            return AccountErrorCode::InvalidCredentials;
         }
         if (result != SQLITE_ROW) {
             printf("login_password failed: %s\n", sqlite3_errmsg(db));
-            return false;
+            return AccountErrorCode::UnknownError;
         }
- 
+
         foundId = sqlite3_column_int(stmtLoginPassword, 0);
     }
- 
-    // For testsing the token is just the player id
-    std::string token = std::to_string(foundId);
- 
+
+    std::string token = generateSessionToken(foundId);
+
     if (!saveSession(foundId, token))
-        return false;
- 
+        return AccountErrorCode::UnknownError;
+
     sessionToken = token;
     playerId = foundId;
 
-    return true;
+    return AccountErrorCode::None;
 }
 
-bool dbService::login_sessionToken(std::string_view login, std::string_view sessionToken, int& playerId){
+AccountErrorCode dbService::login_sessionToken(std::string_view login, std::string_view sessionToken, int& playerId){
     if (!clearExpiredTokens())
-        return false;
- 
+        return AccountErrorCode::UnknownError;
+
     int foundId = 0;
     playerId = -1;
- 
+
     {
         StmtScope scope(stmtLoginSessionToken);
- 
+
         if (!bindText(stmtLoginSessionToken, 1, login) || !bindText(stmtLoginSessionToken, 2, sessionToken)){
             printf("login_sessionToken failed: bind failed\n");
-            return false;
+            return AccountErrorCode::UnknownError;
         }
- 
+
         int result = sqlite3_step(stmtLoginSessionToken);
         if (result == SQLITE_DONE) {
             printf("login_sessionToken failed: invalid or expired session\n");
-            return false;
+            return AccountErrorCode::InvalidSessionToken;
         }
         if (result != SQLITE_ROW) {
             printf("login_sessionToken failed: %s\n", sqlite3_errmsg(db));
-            return false;
+            return AccountErrorCode::UnknownError;
         }
- 
+
         foundId = sqlite3_column_int(stmtLoginSessionToken, 0);
     }
- 
+
     if(!saveSession(foundId, std::string(sessionToken)))
-        return false;
-    
+        return AccountErrorCode::UnknownError;
+
     playerId = foundId;
 
-    return true;
+    return AccountErrorCode::None;
 }
 
 bool dbService::clearExpiredTokens(){
     StmtScope scope(stmtClearExpiredTokens);
- 
+
     if (sqlite3_step(stmtClearExpiredTokens) != SQLITE_DONE) {
         printf("clearExpiredTokens failed: %s\n", sqlite3_errmsg(db));
         return false;
     }
- 
+
     return true;
 }
- 
+
 bool dbService::saveSession(int playerId, const std::string& token){
     StmtScope scope(stmtSaveSessionToken);
- 
+
     if (!bindText(stmtSaveSessionToken, 1, token) || sqlite3_bind_int(stmtSaveSessionToken, 2, playerId) != SQLITE_OK){
         printf("saveSession failed: bind failed\n");
         return false;
     }
- 
+
     if (sqlite3_step(stmtSaveSessionToken) != SQLITE_DONE) {
         printf("saveSession failed: %s\n", sqlite3_errmsg(db));
         return false;
     }
- 
+
     return true;
 }
 
-bool dbService::logout(int playerId, std::string_view sessionToken){
+AccountErrorCode dbService::logout(int playerId, std::string_view sessionToken){
     StmtScope scope(stmtLogout);
- 
+
     if (sqlite3_bind_int(stmtLogout, 1, playerId) != SQLITE_OK || !bindText(stmtLogout, 2, sessionToken)){
         printf("logout failed: bind failed\n");
-        return false;
+        return AccountErrorCode::UnknownError;
     }
- 
+
     if (sqlite3_step(stmtLogout) != SQLITE_DONE) {
         printf("logout failed: %s\n", sqlite3_errmsg(db));
-        return false;
+        return AccountErrorCode::UnknownError;
     }
- 
+
     if (sqlite3_changes(db) <= 0) {
         printf("logout failed: session not found\n");
-        return false;
+        return AccountErrorCode::InvalidSessionToken;
     }
- 
-    return true;
+
+    return AccountErrorCode::None;
 }
 
-bool dbService::deleteAccount(std::string_view sessionToken, std::string_view password){
+AccountErrorCode dbService::deleteAccount(std::string_view sessionToken, std::string_view password){
     if (!clearExpiredTokens())
-        return false;
-    
+        return AccountErrorCode::UnknownError;
+
     StmtScope scope(stmtDeleteAccount);
- 
+
     if (!bindText(stmtDeleteAccount, 1, password) || !bindText(stmtDeleteAccount, 2, sessionToken)){
         printf("deleteAccount failed: Bind failed\n");
-        return false;
+        return AccountErrorCode::UnknownError;
     }
- 
+
     if (sqlite3_step(stmtDeleteAccount) != SQLITE_DONE) {
         printf("deleteAccount failed: %s\n", sqlite3_errmsg(db));
-        return false;
+        return AccountErrorCode::UnknownError;
     }
- 
+
     if (sqlite3_changes(db) <= 0) {
         printf("deleteAccount failed: invalid session or wrong password\n");
-        return false;
+        return AccountErrorCode::InvalidCredentials;
     }
- 
-    return true;
+
+    return AccountErrorCode::None;
 }
 
 bool dbService::getPlayerData(int playerId, dbPlayerData& playerData) {
     StmtScope scope(stmtGetPlayerData);
- 
+
     if (sqlite3_bind_int(stmtGetPlayerData, 1, playerId) != SQLITE_OK)
         return false;
- 
+
     int result = sqlite3_step(stmtGetPlayerData);
     if (result == SQLITE_DONE){
         printf("getPlayerData failed: Player with ID: %d not found\n", playerId);
@@ -386,8 +401,9 @@ bool dbService::getPlayerData(int playerId, dbPlayerData& playerData) {
         printf("getPlayerData failed: %s\n", sqlite3_errmsg(db));
         return false;
     }
- 
-    playerData.name = reinterpret_cast<const char*>(sqlite3_column_text(stmtGetPlayerData, 0));
+
+    const unsigned char* rawName = sqlite3_column_text(stmtGetPlayerData, 0);
+    playerData.name = rawName ? reinterpret_cast<const char*>(rawName) : "";
     playerData.gamesPlayed = sqlite3_column_int(stmtGetPlayerData, 1);
     playerData.gamesWon = sqlite3_column_int(stmtGetPlayerData, 2);
     playerData.kills = sqlite3_column_int(stmtGetPlayerData, 3);
@@ -395,10 +411,10 @@ bool dbService::getPlayerData(int playerId, dbPlayerData& playerData) {
 
     return true;
 }
- 
+
 bool dbService::setPlayerData(int playerId, const dbPlayerData& playerData) {
     StmtScope scope(stmtSetPlayerData);
- 
+
     if (!bindText(stmtSetPlayerData, 1, playerData.name)
         || sqlite3_bind_int(stmtSetPlayerData, 2, playerData.gamesPlayed) != SQLITE_OK
         || sqlite3_bind_int(stmtSetPlayerData, 3, playerData.gamesWon)    != SQLITE_OK
@@ -407,7 +423,7 @@ bool dbService::setPlayerData(int playerId, const dbPlayerData& playerData) {
         || sqlite3_bind_int(stmtSetPlayerData, 6, playerId)               != SQLITE_OK) {
         return false;
     }
- 
+
     if (sqlite3_step(stmtSetPlayerData) != SQLITE_DONE) {
         printf("setPlayerData failed: %s\n", sqlite3_errmsg(db));
         return false;
@@ -417,6 +433,6 @@ bool dbService::setPlayerData(int playerId, const dbPlayerData& playerData) {
         printf("setPlayerData failed: Player with ID: %d not found!\n", playerId);
         return false;
     }
- 
+
     return true;
 }

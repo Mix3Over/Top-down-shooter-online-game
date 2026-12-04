@@ -16,6 +16,7 @@ public class ConnectionManager : Singleton<ConnectionManager>
     public static event Action<string> MasterMessageReceived;
 
     public static event Action GameDisconnected;
+    public static event Action MasterConnected;
     public static event Action MasterDisconnected;
 
     public int PlayerID { get; private set; }
@@ -181,6 +182,7 @@ public class ConnectionManager : Singleton<ConnectionManager>
 
             IsConnectedToMasterServer = true;
             UIManager.Instance.InfoUI.Close();
+            MasterConnected?.Invoke();
         }
 
     private async UniTask<bool> ConnectToGameServerInternal(string playerName)

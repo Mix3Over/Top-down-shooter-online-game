@@ -1,10 +1,13 @@
+#include <cctype>
 #include <chrono>
 #include <signal.h>
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <unordered_map>
 
+#include "dbService.hpp"
 #include "player.hpp"
 #include "gameServerData.hpp"
 #include "common/utils.hpp"
@@ -15,11 +18,13 @@
 #include <fcntl.h>
 
 ConnectionService connectionService;
+dbService db;
 
 int heartbeatInterval = 1000;
 int nextPlayerID = 0;
 
 std::unordered_map<int, Player*> idToPlayer;
+std::unordered_map<int, Player*> accountIdToPlayer;
 std::unordered_map<const Connection*, Player> connectionToPlayerMap;
 
 // std::unordered_map<const Connection*, GameServerData> connectionToServerMap;
@@ -32,6 +37,24 @@ bool isGameServerActivating;
 
 void ctrl_c(int);
 void handleMsgStartGame(Player& player, const incomingPlayerMessages::StartGameMessage& message);
+void handleMsgCreateAccount(Player& player, const incomingPlayerMessages::CreateAccountMessage& message);
+void handleMsgLogin(Player& player, const incomingPlayerMessages::LoginMessage& message);
+void handleMsgLoginWithToken(Player& player, const incomingPlayerMessages::LoginWithTokenMessage& message);
+void handleMsgLogout(Player& player, const incomingPlayerMessages::LogoutMessage& message);
+void handleMsgChangeName(Player& player, const incomingPlayerMessages::ChangeNameMessage& message);
+void handleMsgDeleteAccount(Player& player, const incomingPlayerMessages::DeleteAccountMessage& message);
+
+bool isValidAccountInput(std::string_view value) {
+    if (value.size() < 5)
+        return false;
+
+    for (char c : value) {
+        if (c == '!' || c == ';' || c == '~')
+            return false;
+    }
+
+    return true;
+}
 
 void onGameServerDisconnected(const Connection& connection) {
     printf("[MasterServer] Game server disconnected\n");
@@ -70,7 +93,7 @@ void onNewServerMessage(const Connection& connection, const std::string& message
 
     Type messageType;
     std::vector<std::string_view> messageParts;
-    
+
     splitMessage(message, messageParts, messageType);
 
     switch (messageType){
@@ -105,7 +128,7 @@ void onNewConnection(Connection& connection) {
 
 void onNewTcpMessage(const Connection& connection, const std::string& message) {
     using namespace incomingPlayerMessages;
-
+    using outgoingMessages::AccountErrorCode;
 
     if(!connectionToPlayerMap.contains(&connection)) {
         printf("[MasterServer] Received message from unknown connection\nSource: %d\nMessage: %s\n", connection.tcpFd, message.c_str());
@@ -116,7 +139,7 @@ void onNewTcpMessage(const Connection& connection, const std::string& message) {
 
     Type messageType;
     std::vector<std::string_view> messageParts;
-    
+
     splitMessage(message, messageParts, messageType);
 
     switch (messageType){
@@ -128,6 +151,97 @@ void onNewTcpMessage(const Connection& connection, const std::string& message) {
                 return;
             }
             handleMsgStartGame(player, startGameMessage);
+            break;
+        }
+        case Type::CreateAccount: {
+            CreateAccountMessage createAccountMessage;
+
+            if(!createAccountMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse CreateAccountMessage: %s\n", message.c_str());
+                outgoingMessages::CreateAccountResponse response {
+                    .errorCode = static_cast<int>(AccountErrorCode::InvalidFormat),
+                    .sessionToken = "",
+                    .playerName = ""
+                };
+                connectionService.sendTcpMessageTo(*player.connection, response);
+                return;
+            }
+            handleMsgCreateAccount(player, createAccountMessage);
+            break;
+        }
+        case Type::Login: {
+            LoginMessage loginMessage;
+
+            if(!loginMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse LoginMessage: %s\n", message.c_str());
+                outgoingMessages::LoginResponse response {
+                    .errorCode = static_cast<int>(AccountErrorCode::InvalidFormat),
+                    .sessionToken = "",
+                    .playerName = ""
+                };
+                connectionService.sendTcpMessageTo(*player.connection, response);
+                return;
+            }
+            handleMsgLogin(player, loginMessage);
+            break;
+        }
+        case Type::LoginWithToken: {
+            LoginWithTokenMessage loginWithTokenMessage;
+
+            if(!loginWithTokenMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse LoginWithTokenMessage: %s\n", message.c_str());
+                outgoingMessages::LoginResponse response {
+                    .errorCode = static_cast<int>(AccountErrorCode::InvalidFormat),
+                    .sessionToken = "",
+                    .playerName = ""
+                };
+                connectionService.sendTcpMessageTo(*player.connection, response);
+                return;
+            }
+            handleMsgLoginWithToken(player, loginWithTokenMessage);
+            break;
+        }
+        case Type::Logout: {
+            LogoutMessage logoutMessage;
+
+            if(!logoutMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse LogoutMessage: %s\n", message.c_str());
+                outgoingMessages::LogoutResponse response {
+                    .errorCode = static_cast<int>(AccountErrorCode::InvalidFormat)
+                };
+                connectionService.sendTcpMessageTo(*player.connection, response);
+                return;
+            }
+            handleMsgLogout(player, logoutMessage);
+            break;
+        }
+        case Type::ChangeName: {
+            ChangeNameMessage changeNameMessage;
+
+            if(!changeNameMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse ChangeNameMessage: %s\n", message.c_str());
+                outgoingMessages::ChangeNameResponse response {
+                    .errorCode = static_cast<int>(AccountErrorCode::InvalidFormat),
+                    .newName = ""
+                };
+                connectionService.sendTcpMessageTo(*player.connection, response);
+                return;
+            }
+            handleMsgChangeName(player, changeNameMessage);
+            break;
+        }
+        case Type::DeleteAccount: {
+            DeleteAccountMessage deleteAccountMessage;
+
+            if(!deleteAccountMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse DeleteAccountMessage: %s\n", message.c_str());
+                outgoingMessages::DeleteAccountResponse response {
+                    .errorCode = static_cast<int>(AccountErrorCode::InvalidFormat)
+                };
+                connectionService.sendTcpMessageTo(*player.connection, response);
+                return;
+            }
+            handleMsgDeleteAccount(player, deleteAccountMessage);
             break;
         }
         default:
@@ -143,7 +257,13 @@ void onPlayerDisconnected(const Connection& connection) {
     }
 
     Player& player = connectionToPlayerMap[&connection];
-    
+
+    std::erase(playersWaitingForServer, &player);
+
+    if (player.isLoggedIn) {
+        accountIdToPlayer.erase(player.accountId);
+    }
+
     idToPlayer.erase(player.id);
     printf("[MasterServer] Client Id: %d, tcpFd: %d disconnected\n", player.id, player.connection->tcpFd);
 
@@ -153,18 +273,21 @@ void onPlayerDisconnected(const Connection& connection) {
 }
 
 void sendHeartbeat() {
-    outgoingMessages::Hearbeat heartbeatMessage{}   ;
+    outgoingMessages::Hearbeat heartbeatMessage{};
     connectionService.sendTcpMessageToAll(heartbeatMessage);
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) 
+    if (argc != 2)
         error(1, 0, "Usage: %s <tcp-port>", argv[0]);
 
     int tcpPort = atoi(argv[1]);
 
     if (tcpPort > 65535 || tcpPort < 1024)
         error(1, 0, "Ports must be in range 1024-65535");
+
+    if (!db.initialize())
+        error(1, 0, "Failed to initialize database");
 
     srand(time(nullptr));
 
@@ -174,12 +297,12 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
 
     connectionService = ConnectionService(
-        tcpPort, 
-        onNewConnection, 
+        tcpPort,
+        onNewConnection,
         onNewTcpMessage,
         onPlayerDisconnected,
 
-        false, 
+        false,
         nullptr
     );
 
@@ -208,8 +331,8 @@ void ctrl_c(int) {
 
 void startGameServer(int gameMode){
     int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { 
-        perror("socketpair"); return; 
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+        perror("socketpair"); return;
     }
 
     fcntl(sv[0], F_SETFL, fcntl(sv[0], F_GETFL) | O_NONBLOCK);
@@ -234,7 +357,12 @@ void startGameServer(int gameMode){
 }
 
 void handleMsgStartGame(Player& player, const incomingPlayerMessages::StartGameMessage& message) {
-    printf("[MasterServer] Handling start game message for player %d Gamemode: %d\n", player.id, message.gameMode);
+    if (!player.isLoggedIn) {
+        printf("[MasterServer] Ignoring StartGame from unauthenticated player %d\n", player.id);
+        return;
+    }
+
+    printf("[MasterServer] Handling start game message for player %d (account %d) Gamemode: %d\n", player.id, player.accountId, message.gameMode);
     if(isGameServerActive){
         outgoingMessages::GameServerInfo gameServerInfoMessage { .tcpPort = gameServerData.tcpPort };
         printf("[MasterServer] Sending game server info to player %d. Message: %s\n", player.id, gameServerInfoMessage.Build().c_str());
@@ -248,4 +376,259 @@ void handleMsgStartGame(Player& player, const incomingPlayerMessages::StartGameM
         isGameServerActivating = true;
         startGameServer(message.gameMode);
     }
+}
+
+void handleMsgCreateAccount(Player& player, const incomingPlayerMessages::CreateAccountMessage& message) {
+    using outgoingMessages::AccountErrorCode;
+
+    auto sendResponse = [&](AccountErrorCode errorCode, const std::string& sessionToken = "", const std::string& playerName = "") {
+        outgoingMessages::CreateAccountResponse response {
+            .errorCode = static_cast<int>(errorCode),
+            .sessionToken = sessionToken,
+            .playerName = playerName
+        };
+        connectionService.sendTcpMessageTo(*player.connection, response);
+    };
+
+    if (player.isLoggedIn) {
+        sendResponse(AccountErrorCode::AlreadyLoggedIn);
+        return;
+    }
+
+    if (!isValidAccountInput(message.login) || !isValidAccountInput(message.password)) {
+        sendResponse(AccountErrorCode::InvalidFormat);
+        return;
+    }
+
+    AccountErrorCode createResult = db.createAccount(message.login, message.password);
+    if (createResult != AccountErrorCode::None) {
+        sendResponse(createResult);
+        return;
+    }
+
+    std::string sessionToken;
+    int accountId = -1;
+    AccountErrorCode loginResult = db.login_password(message.login, message.password, sessionToken, accountId);
+    if (loginResult != AccountErrorCode::None) {
+        sendResponse(loginResult);
+        return;
+    }
+
+    dbPlayerData playerData;
+    if (!db.getPlayerData(accountId, playerData)) {
+        playerData.name = message.login;
+    }
+
+    player.accountId = accountId;
+    player.isLoggedIn = true;
+    player.name = playerData.name;
+    player.sessionToken = sessionToken;
+    accountIdToPlayer[accountId] = &player;
+
+    printf("[MasterServer] Created account & logged in player playerId: %d accountId: %d name: %s\n", player.id, accountId, player.name.c_str());
+    sendResponse(AccountErrorCode::None, sessionToken, player.name);
+}
+
+void handleMsgLogin(Player& player, const incomingPlayerMessages::LoginMessage& message) {
+    using outgoingMessages::AccountErrorCode;
+
+    auto sendResponse = [&](AccountErrorCode errorCode, const std::string& sessionToken = "", const std::string& playerName = "") {
+        outgoingMessages::LoginResponse response {
+            .errorCode = static_cast<int>(errorCode),
+            .sessionToken = sessionToken,
+            .playerName = playerName
+        };
+        connectionService.sendTcpMessageTo(*player.connection, response);
+    };
+
+    if (player.isLoggedIn) {
+        sendResponse(AccountErrorCode::AlreadyLoggedIn);
+        return;
+    }
+
+    if (!isValidAccountInput(message.login) || !isValidAccountInput(message.password)) {
+        sendResponse(AccountErrorCode::InvalidFormat);
+        return;
+    }
+
+    std::string sessionToken;
+    int accountId = -1;
+    AccountErrorCode loginResult = db.login_password(message.login, message.password, sessionToken, accountId);
+    if (loginResult != AccountErrorCode::None) {
+        sendResponse(loginResult);
+        return;
+    }
+
+    if (accountIdToPlayer.contains(accountId)) {
+        db.logout(accountId, sessionToken);
+        sendResponse(AccountErrorCode::AlreadyLoggedIn);
+        return;
+    }
+
+    dbPlayerData playerData;
+    if (!db.getPlayerData(accountId, playerData)) {
+        db.logout(accountId, sessionToken);
+        sendResponse(AccountErrorCode::UnknownError);
+        return;
+    }
+
+    player.accountId = accountId;
+    player.isLoggedIn = true;
+    player.name = playerData.name;
+    player.sessionToken = sessionToken;
+    accountIdToPlayer[accountId] = &player;
+
+    printf("[MasterServer] Logged in using login/password. playerId: %d accountId: %d name: %s\n", player.id, accountId, player.name.c_str());
+    sendResponse(AccountErrorCode::None, sessionToken, player.name);
+}
+
+void handleMsgLoginWithToken(Player& player, const incomingPlayerMessages::LoginWithTokenMessage& message) {
+    using outgoingMessages::AccountErrorCode;
+
+    auto sendResponse = [&](AccountErrorCode errorCode, const std::string& sessionToken = "", const std::string& playerName = "") {
+        outgoingMessages::LoginResponse response {
+            .errorCode = static_cast<int>(errorCode),
+            .sessionToken = sessionToken,
+            .playerName = playerName
+        };
+        connectionService.sendTcpMessageTo(*player.connection, response);
+    };
+
+    if (player.isLoggedIn) {
+        sendResponse(AccountErrorCode::AlreadyLoggedIn);
+        return;
+    }
+
+    if (message.login.empty() || message.sessionToken.empty()) {
+        sendResponse(AccountErrorCode::InvalidFormat);
+        return;
+    }
+
+    int accountId = -1;
+    AccountErrorCode loginResult = db.login_sessionToken(message.login, message.sessionToken, accountId);
+    if (loginResult != AccountErrorCode::None) {
+        sendResponse(loginResult);
+        return;
+    }
+
+    if (accountIdToPlayer.contains(accountId)) {
+        sendResponse(AccountErrorCode::AlreadyLoggedIn);
+        return;
+    }
+
+    dbPlayerData playerData;
+    if (!db.getPlayerData(accountId, playerData)) {
+        sendResponse(AccountErrorCode::UnknownError);
+        return;
+    }
+
+    player.accountId = accountId;
+    player.isLoggedIn = true;
+    player.name = playerData.name;
+    player.sessionToken = message.sessionToken;
+    accountIdToPlayer[accountId] = &player;
+
+    printf("[MasterServer] Logged in player using token. playerId: %d accountId: %d name: %s\n", player.id, accountId, player.name.c_str());
+    sendResponse(AccountErrorCode::None, message.sessionToken, player.name);
+}
+
+void handleMsgLogout(Player& player, const incomingPlayerMessages::LogoutMessage& message) {
+    using outgoingMessages::AccountErrorCode;
+
+    auto sendResponse = [&](AccountErrorCode errorCode) {
+        outgoingMessages::LogoutResponse response {
+            .errorCode = static_cast<int>(errorCode)
+        };
+        connectionService.sendTcpMessageTo(*player.connection, response);
+    };
+
+    if (!player.isLoggedIn) {
+        sendResponse(AccountErrorCode::NotLoggedIn);
+        return;
+    }
+
+    std::string_view token = message.sessionToken.empty() ? std::string_view(player.sessionToken) : std::string_view(message.sessionToken);
+    AccountErrorCode logoutResult = db.logout(player.accountId, token);
+    if (logoutResult != AccountErrorCode::None) {
+        sendResponse(logoutResult);
+        return;
+    }
+
+    printf("[MasterServer] Logged out playerId: %d accountId: %d\n", player.id, player.accountId);
+    accountIdToPlayer.erase(player.accountId);
+    player.ResetAccount();
+
+    sendResponse(AccountErrorCode::None);
+}
+
+void handleMsgChangeName(Player& player, const incomingPlayerMessages::ChangeNameMessage& message) {
+    using outgoingMessages::AccountErrorCode;
+
+    auto sendResponse = [&](AccountErrorCode errorCode, const std::string& newName = "") {
+        outgoingMessages::ChangeNameResponse response {
+            .errorCode = static_cast<int>(errorCode),
+            .newName = newName
+        };
+        connectionService.sendTcpMessageTo(*player.connection, response);
+    };
+
+    if (!player.isLoggedIn) {
+        sendResponse(AccountErrorCode::NotLoggedIn);
+        return;
+    }
+
+    if (!isValidAccountInput(message.newName)) {
+        sendResponse(AccountErrorCode::InvalidFormat);
+        return;
+    }
+
+    dbPlayerData playerData;
+    if (!db.getPlayerData(player.accountId, playerData)) {
+        sendResponse(AccountErrorCode::UnknownError);
+        return;
+    }
+
+    playerData.name = message.newName;
+    if (!db.setPlayerData(player.accountId, playerData)) {
+        sendResponse(AccountErrorCode::UnknownError);
+        return;
+    }
+
+    player.name = message.newName;
+    printf("[MasterServer] Changed name for playerId: %d accountId: %d to '%s'\n", player.id, player.accountId, player.name.c_str());
+    sendResponse(AccountErrorCode::None, player.name);
+}
+
+void handleMsgDeleteAccount(Player& player, const incomingPlayerMessages::DeleteAccountMessage& message) {
+    using outgoingMessages::AccountErrorCode;
+
+    auto sendResponse = [&](AccountErrorCode errorCode) {
+        outgoingMessages::DeleteAccountResponse response {
+            .errorCode = static_cast<int>(errorCode)
+        };
+        connectionService.sendTcpMessageTo(*player.connection, response);
+    };
+
+    if (!player.isLoggedIn) {
+        sendResponse(AccountErrorCode::NotLoggedIn);
+        return;
+    }
+
+    if (!isValidAccountInput(message.password)) {
+        sendResponse(AccountErrorCode::InvalidFormat);
+        return;
+    }
+
+    std::string_view token = message.sessionToken.empty() ? std::string_view(player.sessionToken) : std::string_view(message.sessionToken);
+    AccountErrorCode deleteResult = db.deleteAccount(token, message.password);
+    if (deleteResult != AccountErrorCode::None) {
+        sendResponse(deleteResult);
+        return;
+    }
+
+    printf("[MasterServer] Deleted account accountId: %d playerId: %d\n", player.accountId, player.id);
+    accountIdToPlayer.erase(player.accountId);
+    player.ResetAccount();
+
+    sendResponse(AccountErrorCode::None);
 }

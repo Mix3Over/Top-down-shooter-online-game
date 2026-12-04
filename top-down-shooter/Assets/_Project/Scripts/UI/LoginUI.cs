@@ -18,18 +18,50 @@ public class LoginUI : UIWindow
         _createAccountButton.onClick.AddListener(OnCreateAccountButton);
     }
 
+    private void OnEnable()
+    {
+        AccountManager.LoggedIn += Close;
+    }
+
+    private void OnDisable()
+    {
+        AccountManager.LoggedIn -= Close;
+    }
+
+    public override void Open()
+    {
+        base.Open();
+        _passwordInputField.text = string.Empty;
+    }
+
     private void OnLoginButton()
     {
+        if (!ValidateInput(out string login, out string password))
+            return;
 
+        AccountManager.Instance.Login(login, password);
     }
 
     private void OnCreateAccountButton()
     {
+        if (!ValidateInput(out string login, out string password))
+            return;
 
+        AccountManager.Instance.CreateAccount(login, password);
     }
 
-    private void ValidateInput()
+    private bool ValidateInput(out string login, out string password)
     {
+        login = _nameInputField.text;
+        password = _passwordInputField.text;
 
+        if (!AccountManager.ValidateInput(login, "Login", out string errorMessage) ||
+            !AccountManager.ValidateInput(password, "Password", out errorMessage))
+        {
+            UIManager.Instance?.InfoUI?.Open(errorMessage, "OK", null);
+            return false;
+        }
+
+        return true;
     }
 }
