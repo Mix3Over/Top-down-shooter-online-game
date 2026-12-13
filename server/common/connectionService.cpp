@@ -1,12 +1,33 @@
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <arpa/inet.h>
 #include <unistd.h>
 #include <fcntl.h>
 
+#include <chrono>
 #include <iostream>
+#include <cstring>
+#include <thread>
+#include <vector>
 
 #include "connectionService.hpp"
 #include "utils.hpp"
+
+ConnectionService* ConnectionService::instance = nullptr;
+volatile sig_atomic_t ConnectionService::pendingSignal = 0;
+void (*ConnectionService::userSignalHandler)(int) = nullptr;
+
+void ConnectionService::deferSignal(int signal) {
+    pendingSignal = signal;
+}
+
+void ConnectionService::runPendingSignalHandler() {
+    if (pendingSignal == 0 || userSignalHandler == nullptr)
+        return;
+    int signal = pendingSignal;
+    pendingSignal = 0;
+    userSignalHandler(signal);
+}
 
 Connection::Connection(
     int tcpFd,
@@ -23,83 +44,186 @@ ConnectionService::ConnectionService(
     void(*onNewUdpMessage)(char* messageBuffer)
 ): onNewConnection(onNewConnection), onNewTcpMessage(onNewTcpMessage), onPlayerDisconnected(onPlayerDisconnected), onNewUdpMessage(onNewUdpMessage) 
 {
-
-    tcpFd = getaddrinfo_socket_bind_listen(SOCK_STREAM, tcpPort, this->tcpPort);
-    setNonBlocking(tcpFd);
-    int flag = 1;
-    setsockopt(tcpFd, IPPROTO_TCP, O_NDELAY, (char *)&flag, sizeof(int));
-
-    if(createUdpSocket){
-        udpFd = getaddrinfo_socket_bind_listen(SOCK_DGRAM, RANDOM_PORT, this->udpPort);
-        setNonBlocking(udpFd);
-    
-        printf("TCP: %d, UDP: %d\n", this->tcpPort, udpPort);
+    static bool gnsInitialized = false;
+    if (!gnsInitialized) {
+        SteamNetworkingErrMsg errMsg;
+        if (!GameNetworkingSockets_Init(nullptr, errMsg))
+            error(1, 0, "GameNetworkingSockets_Init failed: %s", errMsg);
+        gnsInitialized = true;
     }
-    else{
-        printf("TCP: %d\n", this->tcpPort);
+    gns = SteamNetworkingSockets();
+
+    struct sigaction currentAction{};
+    sigaction(SIGINT, nullptr, &currentAction);
+    if (currentAction.sa_handler != SIG_DFL && currentAction.sa_handler != SIG_IGN && currentAction.sa_handler != deferSignal) {
+        userSignalHandler = currentAction.sa_handler;
+        signal(SIGINT, deferSignal);
     }
+
+    port = (tcpPort == RANDOM_PORT) ? findFreeUdpPort() : tcpPort;
+
+    SteamNetworkingIPAddr address;
+    address.Clear();
+    address.m_port = (uint16)port;
+
+    SteamNetworkingConfigValue_t option;
+    option.SetPtr(k_ESteamNetworkingConfig_Callback_ConnectionStatusChanged, (void*)onGnsStatusChanged);
+
+    gnsListenSocket = gns->CreateListenSocketIP(address, 1, &option);
+    if (gnsListenSocket == k_HSteamListenSocket_Invalid)
+        error(1, 0, "GNS failed to listen on UDP port %d", port);
+
+    gnsPollGroup = gns->CreatePollGroup();
+
+    printf("GNS (UDP) port: %d\n", port);
 
     epollDesc = epoll_create1(0);
     std::cout << "Epoll created, desc: " << epollDesc << std::endl;
+}
 
-    ee.events = EPOLLIN;
-    ee.data.fd = STDOUT_FILENO;
-    epoll_ctl(epollDesc, EPOLL_CTL_ADD, STDIN_FILENO, &ee);
-    ee.data.u32 = -1;
-    epoll_ctl(epollDesc, EPOLL_CTL_ADD, tcpFd, &ee);
+int ConnectionService::findFreeUdpPort() {
+    int sockFd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sockFd == -1) error(1, errno, "socket failed");
 
-    if(createUdpSocket){
-        ee.data.u32 = -2;
-        epoll_ctl(epollDesc, EPOLL_CTL_ADD, udpFd, &ee);
-    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = 0;
+    if (bind(sockFd, (sockaddr*)&addr, sizeof(addr)))
+        error(1, errno, "bind failed");
+
+    socklen_t addrLen = sizeof(addr);
+    if (getsockname(sockFd, (sockaddr*)&addr, &addrLen))
+        error(1, errno, "getsockname failed");
+
+    close(sockFd);
+    return ntohs(addr.sin_port);
 }
 
 void ConnectionService::listenForEvents(int timeout)
 {
-    if(epoll_wait(epollDesc, &ee, 1, timeout) <= 0){
-        return;
-    }
+    instance = this;
 
-    if(ee.data.u32 == (uint32_t)-1){
-        handleNewClient(ee);          
-        return;
-    }
-    
-    if(ee.data.u32 == (uint32_t)-2){
-        handleUdpMessages();          
-        return;
-    }
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout > 0 ? timeout : 0);
 
-    handleTcpMessage(ee);
+    while (true) {
+        runPendingSignalHandler();
+
+        if (pollGns())
+            return;
+
+        epoll_event events[16];
+        int count = epoll_wait(epollDesc, events, 16, timeout > 0 ? 1 : 0);
+        for (int i = 0; i < count; i++)
+            handleTcpMessage(events[i].data.fd);
+
+        if (count > 0 || std::chrono::steady_clock::now() >= deadline)
+            return;
+    }
 }
 
-void ConnectionService::handleNewClient(epoll_event& ee){
-    sockaddr_storage clientAddr{};
-    socklen_t clientAddrSize = sizeof(clientAddr);
+bool ConnectionService::pollGns() {
+    handledGnsEvent = false;
+    gns->RunCallbacks();
 
-    int clientFd = accept(tcpFd, (sockaddr *)&clientAddr, &clientAddrSize);
-    if (clientFd == -1){
-        perror("accept failed");
-        return;
+    ISteamNetworkingMessage* messages[64];
+    while (true) {
+        int count = gns->ReceiveMessagesOnPollGroup(gnsPollGroup, messages, 64);
+        if (count <= 0)
+            break;
+
+        for (int i = 0; i < count; i++) {
+            ISteamNetworkingMessage* message = messages[i];
+            auto it = gnsConnectionToFd.find(message->m_conn);
+            bool reliable = (message->m_nFlags & k_nSteamNetworkingSend_Reliable) != 0;
+
+            if (it != gnsConnectionToFd.end() && fdToConnection.contains(it->second)) {
+                if (reliable) {
+                    handleReceivedData(fdToConnection[it->second], (const char*)message->m_pData, message->m_cbSize);
+                }
+                else if (onNewUdpMessage != nullptr) {
+                    char buffer[256];
+                    int size = message->m_cbSize < 255 ? message->m_cbSize : 255;
+                    memcpy(buffer, message->m_pData, size);
+                    buffer[size] = '\0';
+                    onNewUdpMessage(buffer);
+                }
+            }
+            message->Release();
+        }
+        handledGnsEvent = true;
     }
-
-    setNonBlocking(clientFd);
-    int flag = 1;
-    setsockopt(clientFd, IPPROTO_TCP, O_NDELAY, (char *)&flag, sizeof(int));
-
-    char host[NI_MAXHOST], port[NI_MAXSERV];
-    getnameinfo((sockaddr *)&clientAddr, clientAddrSize, host, NI_MAXHOST, port, NI_MAXSERV, 0);
-    printf("New connection from: %s:%s (fd: %d)\n", host, port, clientFd);
-
-    createNewConnection(clientFd, onNewTcpMessage, *(sockaddr_in*)&clientAddr);
-
-    if(onNewConnection != nullptr)
-        onNewConnection(fdToConnection[clientFd]);
+    return handledGnsEvent;
 }
 
-void ConnectionService::handleTcpMessage(epoll_event& ee) {
-    int connectionFd = ee.data.fd;
+void ConnectionService::handleReceivedData(Connection& connection, const char* data, int size) {
+    connection.inputBuffer += std::string(data, size);
 
+    size_t pos = 0;
+    while ((pos = connection.inputBuffer.find('~')) != std::string::npos) {
+        std::string message = connection.inputBuffer.substr(0, pos);
+        connection.inputBuffer.erase(0, pos + 1);
+
+        if(connection.onNewMessage != nullptr){
+            connection.onNewMessage(connection, message);
+        }
+    }
+}
+
+void ConnectionService::onGnsStatusChanged(SteamNetConnectionStatusChangedCallback_t* info) {
+    if (instance != nullptr)
+        instance->handleGnsStatusChanged(info);
+}
+
+void ConnectionService::handleGnsStatusChanged(SteamNetConnectionStatusChangedCallback_t* info) {
+    handledGnsEvent = true;
+    HSteamNetConnection gnsConnection = info->m_hConn;
+
+    switch (info->m_info.m_eState) {
+        case k_ESteamNetworkingConnectionState_Connecting:
+            if (info->m_info.m_hListenSocket != gnsListenSocket)
+                break;
+            if (gns->AcceptConnection(gnsConnection) != k_EResultOK) {
+                gns->CloseConnection(gnsConnection, 0, nullptr, false);
+                break;
+            }
+            gns->SetConnectionPollGroup(gnsConnection, gnsPollGroup);
+            break;
+
+        case k_ESteamNetworkingConnectionState_Connected: {
+            sockaddr_in clientAddr{};
+            clientAddr.sin_family = AF_INET;
+            clientAddr.sin_addr.s_addr = htonl(info->m_info.m_addrRemote.GetIPv4());
+            clientAddr.sin_port = htons(info->m_info.m_addrRemote.m_port);
+
+            int id = nextGnsConnectionId--;
+            fdToConnection.try_emplace(id, id, onNewTcpMessage, clientAddr);
+            fdToConnection[id].gnsConnection = gnsConnection;
+            gnsConnectionToFd[gnsConnection] = id;
+
+            printf("New connection from: %s (fd: %d)\n", info->m_info.m_szConnectionDescription, id);
+
+            if(onNewConnection != nullptr)
+                onNewConnection(fdToConnection[id]);
+            break;
+        }
+
+        case k_ESteamNetworkingConnectionState_ClosedByPeer:
+        case k_ESteamNetworkingConnectionState_ProblemDetectedLocally: {
+            auto it = gnsConnectionToFd.find(gnsConnection);
+            if (it != gnsConnectionToFd.end() && fdToConnection.contains(it->second))
+                handleDisconnect(fdToConnection[it->second]);
+            else
+                gns->CloseConnection(gnsConnection, 0, nullptr, false);
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+
+void ConnectionService::handleTcpMessage(int connectionFd) {
     if(!fdToConnection.contains(connectionFd)){
         printf("[ConnectionService] Received message from unknown connection: %d\n", connectionFd);
         closeConnection(connectionFd);
@@ -133,105 +257,65 @@ void ConnectionService::handleTcpMessage(epoll_event& ee) {
     }
 }
 
-int ConnectionService::getaddrinfo_socket_bind_listen(int sockType, int port, int& resultPort) {
-    addrinfo *res, hints{};
-    hints.ai_flags = AI_PASSIVE;
-    // hints.ai_socktype = SOCK_STREAM;
-    hints.ai_socktype = sockType;
-
-    int rv;
-
-    if(port == RANDOM_PORT)
-        rv = getaddrinfo(nullptr, "0", &hints, &res);
-    else
-        rv = getaddrinfo(nullptr, std::to_string(port).c_str(), &hints, &res);
-
-    if (rv) 
-        error(1, 0, "getaddrinfo: %s", gai_strerror(rv));
-
-    // create socket
-    int sockFd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (sockFd == -1) error(1, errno, "socket failed");
-
-    // try to set REUSEADDR
-    const int one = 1;
-    setsockopt(sockFd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-
-    // bind to address as resolved by getaddrinfo
-    if (bind(sockFd, res->ai_addr, res->ai_addrlen))
-        error(1, errno, "bind failed");
-
-    // enter listening mode
-    if(sockType == SOCK_STREAM){
-        if (listen(sockFd, 1))
-            error(1, errno, "listen failed");
-    }
-
-    sockaddr_storage bound{};
-    socklen_t boundLen = sizeof(bound);
-    if (getsockname(sockFd, (sockaddr*)&bound, &boundLen))
-        error(1, errno, "getsockname failed");
-
-    char result_host[NI_MAXHOST], result_port[NI_MAXSERV];
-    rv = getnameinfo((sockaddr*)&bound, boundLen,
-                     result_host, NI_MAXHOST,
-                     result_port, NI_MAXSERV,
-                     NI_NUMERICHOST | NI_NUMERICSERV);
-    if (rv)
-        error(1, 0, "getnameinfo: %s", gai_strerror(rv));
-
-    if(port != RANDOM_PORT && port != atoi(result_port)){
-        printf("Failed creating socket at port: %s\n", std::to_string(port).c_str());
-        exit(1);
-    }
-
-    resultPort = atoi(result_port);
-
-    printf("Created socket: %s:%s (fd: %d)\n", result_host, result_port, sockFd);
-    
-    freeaddrinfo(res);
-    return sockFd;
-}
-
-void ConnectionService::setNonBlocking(int sock) {
-    int flags = fcntl(sock, F_GETFL, 0);
-    fcntl(sock, F_SETFL, flags | O_NONBLOCK);
-}
-
 void ConnectionService::closeConnection(int connectionFd){
+    if (connectionFd < 0)
+        return;
     epoll_ctl(epollDesc, EPOLL_CTL_DEL, connectionFd, nullptr);
     shutdown(connectionFd, SHUT_RDWR);
     close(connectionFd);
 }
 
 void ConnectionService::handleDisconnect(const Connection& connection){
-    fdToConnection.erase(connection.tcpFd);
-    closeConnection(connection.tcpFd);
+    Connection closedConnection = connection;
 
     if(onPlayerDisconnected != nullptr){
         onPlayerDisconnected(connection);
     }
+
+    fdToConnection.erase(closedConnection.tcpFd);
+
+    if (closedConnection.gnsConnection != k_HSteamNetConnection_Invalid) {
+        gnsConnectionToFd.erase(closedConnection.gnsConnection);
+        gns->CloseConnection(closedConnection.gnsConnection, 0, nullptr, false);
+    }
+    else {
+        closeConnection(closedConnection.tcpFd);
+    }
 }
 
 int ConnectionService::getUdpPort() const {
-    return udpPort;
+    return port;
 }
 
 int ConnectionService::getTcpPort() const {
-    return tcpPort;
+    return port;
 }
 
 void ConnectionService::closeAllConnections() {
     for (const auto& [fd, connection] : fdToConnection) {
-        closeConnection(fd);
+        if (connection.gnsConnection != k_HSteamNetConnection_Invalid)
+            gns->CloseConnection(connection.gnsConnection, 0, "Server shutting down", false);
+        else
+            closeConnection(fd);
     }
     fdToConnection.clear();
+    gnsConnectionToFd.clear();
 
-    close(tcpFd);
-    close(udpFd);
+    gns->CloseListenSocket(gnsListenSocket);
+    gns->DestroyPollGroup(gnsPollGroup);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    GameNetworkingSockets_Kill();
 }
 
 void ConnectionService::sendTcpMessageTo(const Connection& connection, const std::string& message){
+    if (connection.gnsConnection != k_HSteamNetConnection_Invalid) {
+        EResult result = gns->SendMessageToConnection(connection.gnsConnection, message.c_str(), message.size(), k_nSteamNetworkingSend_ReliableNoNagle, nullptr);
+        if (result != k_EResultOK)
+            printf("Write failed on %d\n", connection.tcpFd);
+        return;
+    }
+
     if (message.size() != send(connection.tcpFd, message.c_str(), message.size(), MSG_DONTWAIT))
     {
         printf("Write failed on %d\n", connection.tcpFd);
@@ -239,26 +323,38 @@ void ConnectionService::sendTcpMessageTo(const Connection& connection, const std
     }
 }
 
+std::vector<int> ConnectionService::getConnectionIds() const {
+    std::vector<int> ids;
+    for(const auto& [fd, connection] : fdToConnection)
+        ids.push_back(fd);
+    return ids;
+}
+
 void ConnectionService::sendTcpMessageToAllExcept(const Connection& connectionToSkip, const std::string& message){
-    for(auto [fd, connection] : fdToConnection){
-        if(connection == connectionToSkip){
+    for(int fd : getConnectionIds()){
+        auto it = fdToConnection.find(fd);
+        if(it == fdToConnection.end() || it->second == connectionToSkip){
             continue;
         }
-        sendTcpMessageTo(connection, message);
+        sendTcpMessageTo(it->second, message);
     }
 }
 
 void ConnectionService::sendTcpMessageToAll(const std::string& message){
-    for(auto [fd, connection] : fdToConnection)
-        sendTcpMessageTo(connection, message);
+    for(int fd : getConnectionIds()){
+        auto it = fdToConnection.find(fd);
+        if(it != fdToConnection.end())
+            sendTcpMessageTo(it->second, message);
+    }
 }
 
 void ConnectionService::sendUdpMessageTo(const Connection& connection, const std::string& message){
-    if(!connection.isUdpInitialized){
+    if(!connection.isUdpInitialized || connection.gnsConnection == k_HSteamNetConnection_Invalid){
         return;
     }
 
-    if (message.size() != sendto(udpFd, message.c_str(), message.size(), 0, (sockaddr *)&connection.udpAddress, sizeof(connection.udpAddress)))
+    EResult result = gns->SendMessageToConnection(connection.gnsConnection, message.c_str(), message.size(), k_nSteamNetworkingSend_UnreliableNoNagle, nullptr);
+    if (result != k_EResultOK)
     {
         printf("Write failed on UDP socket\n");
     }
@@ -267,26 +363,6 @@ void ConnectionService::sendUdpMessageTo(const Connection& connection, const std
 void ConnectionService::sendUdpMessageToAll(const std::string& message){
     for(auto [fd, connection] : fdToConnection)
         sendUdpMessageTo(connection, message);
-}
-
-void ConnectionService::handleUdpMessages(){
-    char buffer[255];
-    
-    while(true) {
-        int count = recvfrom(udpFd, buffer, 255, MSG_DONTWAIT, nullptr, nullptr);
-        
-        if (count < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                //TODO: Maybe we should hadle this;
-                break;
-            }
-            break;
-        }
-        
-        if(onNewUdpMessage != nullptr){
-            onNewUdpMessage(buffer);
-        }
-    }
 }
 
 Connection& ConnectionService::createNewConnection(int fd, void(*onNewMessage)(const Connection& connection, const std::string& message), sockaddr_in udpAddress){

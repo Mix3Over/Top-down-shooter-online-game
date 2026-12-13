@@ -4,6 +4,11 @@
 #include <netdb.h>
 #include <sys/epoll.h>
 #include <unordered_map>
+#include <vector>
+#include <csignal>
+
+#include <steam/steamnetworkingsockets.h>
+#include <steam/isteamnetworkingutils.h>
 
 #define RANDOM_PORT 0
 
@@ -15,6 +20,8 @@ class Connection{
         
         sockaddr_in udpAddress;
         bool isUdpInitialized = false;
+
+        HSteamNetConnection gnsConnection = k_HSteamNetConnection_Invalid;
 
         Connection() = default;
 
@@ -65,13 +72,16 @@ class ConnectionService {
 
     private:
         
-        int tcpFd = -1;
-        int udpFd = -1;
-        int tcpPort = -1;
-        int udpPort = -1;
+        int port = -1;
         int epollDesc = -1;
-        epoll_event ee;
+        int nextGnsConnectionId = -2;
         std::unordered_map<int, Connection> fdToConnection;
+
+        ISteamNetworkingSockets* gns = nullptr;
+        HSteamListenSocket gnsListenSocket = k_HSteamListenSocket_Invalid;
+        HSteamNetPollGroup gnsPollGroup = k_HSteamNetPollGroup_Invalid;
+        std::unordered_map<HSteamNetConnection, int> gnsConnectionToFd;
+        bool handledGnsEvent = false;
 
         void(*onNewConnection)(Connection& connection);
         void(*onNewTcpMessage)(const Connection& connection, const std::string& message);
@@ -79,11 +89,20 @@ class ConnectionService {
     
         void(*onNewUdpMessage)(char* messageBuffer);
 
-        int getaddrinfo_socket_bind_listen(int sockType, int port, int& resultPort);
-        void setNonBlocking(int sock);
-        void handleNewClient(epoll_event& ee);
-        void handleTcpMessage(epoll_event& ee);
-        void handleUdpMessages();
+        static ConnectionService* instance;
+
+        static volatile sig_atomic_t pendingSignal;
+        static void (*userSignalHandler)(int);
+        static void deferSignal(int signal);
+        void runPendingSignalHandler();
+        static void onGnsStatusChanged(SteamNetConnectionStatusChangedCallback_t* info);
+        void handleGnsStatusChanged(SteamNetConnectionStatusChangedCallback_t* info);
+        bool pollGns();
+        void handleReceivedData(Connection& connection, const char* data, int size);
+
+        int findFreeUdpPort();
+        std::vector<int> getConnectionIds() const;
+        void handleTcpMessage(int connectionFd);
         void closeConnection(int connectionFd);
         void handleDisconnect(const Connection& connection);
 };
