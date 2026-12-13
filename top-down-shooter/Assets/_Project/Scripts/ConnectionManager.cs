@@ -82,7 +82,7 @@ public class ConnectionManager : Singleton<ConnectionManager>
         }
         else
         {
-            await NetworkService.SendMessageAsync(_gameUdpClient, message);
+            await NetworkService.SendUdpMessageAsync(_udpClient, message);
         }
     }
 
@@ -101,7 +101,7 @@ public class ConnectionManager : Singleton<ConnectionManager>
         _gameServerCts?.Dispose();
         _gameServerCts = null;
 
-        _gameUdpClient?.Close();
+        _udpClient?.Close();
         NetworkService.CloseSocket(_gameTcpSocket);
 
         if (openMainMenu && IsConnectedToMasterServer)
@@ -174,7 +174,7 @@ public class ConnectionManager : Singleton<ConnectionManager>
             Debug.Log("Connected to MasterServer via TCP");
             _masterTcpSocket = result.Socket;
 
-            NetworkService.StartTcpLoop(
+            NetworkService.StartTcpLoopAsync(
                 _masterTcpSocket,
                 message => MasterMessageReceived?.Invoke(message),
                 () => DisconnectMasterServer(),
@@ -252,35 +252,20 @@ public class ConnectionManager : Singleton<ConnectionManager>
 
         await SceneLoader.StartGameAsync();
 
-        NetworkService.StartTcpLoop(
+        NetworkService.StartTcpLoopAsync(
             _gameTcpSocket,
             tcpMessage => GameMessageReceived?.Invoke(tcpMessage),
             () => DisconnectGameServer(showInfo: true),
             _gameServerCts.Token);
 
-        NetworkService.StartUdpLoop(
-            _gameUdpClient,
+        NetworkService.StartUdpLoopAsync(
+            _udpClient,
             udpMessage => GameMessageReceived?.Invoke(udpMessage),
             _gameServerCts.Token);
 
         UIManager.Instance.InfoUI.Close();
 
         return true;
-    }
-
-    public async void TcpSendMessageToGameServer(string message)
-    {
-        await NetworkService.SendMessageAsync(_gameTcpSocket, message);
-    }
-
-    public async void TcpSendMessageToMasterServer(string message)
-    {
-        await NetworkService.SendMessageAsync(_masterTcpSocket, message);
-    }
-
-    public async void UdpSendMessageToGameServer(string message)
-    {
-        await NetworkService.SendUdpMessageAsync(_udpClient, message);
     }
 
     private void DisconnectMasterServer(bool openMainMenu = true)
@@ -305,15 +290,4 @@ public class ConnectionManager : Singleton<ConnectionManager>
             UIManager.Instance.InfoUI.Open("Lost connection with master server!", "Reconnect", ConnectToMasterServer);
         }
     }
-
-    private void OnDestroy()
-    {
-        DisconnectGameServer(false);
-        NetworkService.CloseSocket(_masterTcpSocket);
-
-        _masterServerDisconnectCts?.Cancel();
-        _masterServerDisconnectCts?.Dispose();
-        _masterServerDisconnectCts = null;
-    }
-
 }

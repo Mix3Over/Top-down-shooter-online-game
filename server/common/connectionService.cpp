@@ -203,7 +203,7 @@ void ConnectionService::handleGnsStatusChanged(SteamNetConnectionStatusChangedCa
             clientAddr.sin_port = htons(info->m_info.m_addrRemote.m_port);
 
             int id = nextGnsConnectionId--;
-            fdToConnection.try_emplace(id, id, onNewTcpMessage, clientAddr);
+            fdToConnection.try_emplace(id, id, onNewTcpMessage, onPlayerDisconnected, clientAddr);
             fdToConnection[id].gnsConnection = gnsConnection;
             gnsConnectionToFd[gnsConnection] = id;
 
@@ -230,7 +230,7 @@ void ConnectionService::handleGnsStatusChanged(SteamNetConnectionStatusChangedCa
 }
 
 void ConnectionService::handleTcpMessage(int connectionFd) {
-    if(!fdToConnection.contains(connectionFd)){
+    if(!fdToConnection.contains(connectionFd) && !additionalFdToConnection.contains(connectionFd)) {
         printf("[ConnectionService] Received message from unknown connection: %d\n", connectionFd);
         closeConnection(connectionFd);
         return;
@@ -342,24 +342,6 @@ std::vector<int> ConnectionService::getConnectionIds() const {
     return ids;
 }
 
-void ConnectionService::sendTcpMessageToAllExcept(const Connection& connectionToSkip, const std::string& message){
-    for(int fd : getConnectionIds()){
-        auto it = fdToConnection.find(fd);
-        if(it == fdToConnection.end() || it->second == connectionToSkip){
-            continue;
-        }
-        sendTcpMessageTo(it->second, message);
-    }
-}
-
-void ConnectionService::sendTcpMessageToAll(const std::string& message){
-    for(int fd : getConnectionIds()){
-        auto it = fdToConnection.find(fd);
-        if(it != fdToConnection.end())
-            sendTcpMessageTo(it->second, message);
-    }
-}
-
 void ConnectionService::sendUdpMessageTo(const Connection& connection, const std::string& message){
     if(!connection.isUdpInitialized || connection.gnsConnection == k_HSteamNetConnection_Invalid){
         return;
@@ -371,13 +353,14 @@ void ConnectionService::sendUdpMessageTo(const Connection& connection, const std
         printf("Write failed on UDP socket\n");
     }
 }
-        
-void ConnectionService::sendUdpMessageToAll(const std::string& message){
-    for(auto [fd, connection] : fdToConnection)
-        sendUdpMessageTo(connection, message);
-}
 
-Connection& ConnectionService::createNewConnection(int fd, void(*onNewMessage)(const Connection& connection, const std::string& message), sockaddr_in udpAddress){
+Connection& ConnectionService::createConnection(
+    int fd, 
+    void(*onNewMessage)(const Connection& connection, const std::string& message), 
+    void(*onDisconnected)(const Connection& connection), 
+    sockaddr_in udpAddress, 
+    bool isAdditional)
+{
     epoll_event ee{};
     ee.events = EPOLLIN;
     ee.data.fd = fd;

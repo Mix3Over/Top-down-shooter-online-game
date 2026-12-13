@@ -68,7 +68,12 @@ class ConnectionService {
 
         void closeAllConnections();
 
-        Connection& createConnection(int fd, void(*onNewMessage)(const Connection& connection, const std::string& message), void(*onDisconnected)(const Connection& connection), sockaddr_in udpAddress, bool isAdditional);
+        Connection& createConnection(
+            int fd, 
+            void(*onNewMessage)(const Connection& connection, const std::string& message), 
+            void(*onDisconnected)(const Connection& connection), 
+            sockaddr_in udpAddress, 
+            bool isAdditional);
 
         template <typename MessageType>
         void sendTcpMessageTo(const Connection& connection, MessageType& message){
