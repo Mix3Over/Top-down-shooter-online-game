@@ -2,6 +2,9 @@ using System;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using Cysharp.Threading.Tasks;
+using GameServer;
+using MasterServer;
 using UnityEngine;
 
 using CreateSocketResult = NetworkService.CreateSocketResult;
@@ -9,152 +12,217 @@ using FailReason = NetworkService.FailReason;
 
 public class ConnectionManager : Singleton<ConnectionManager>
 {
-    public event Action<string> TcpMessageReceived;
-    public event Action<string> UdpMessageReceived;
+    public static event Action<string> GameMessageReceived;
+    public static event Action<string> MasterMessageReceived;
+
+    public static event Action GameDisconnected;
+    public static event Action MasterConnected;
+    public static event Action MasterDisconnected;
 
     public int PlayerID { get; private set; }
-    public bool IsConnected { get; private set; }
-    public int UdpLocalPort { get; private set; }
+
+    public bool IsConnectedToGameSever { get; private set; }
+    public bool IsConnectedToMasterServer { get; private set; }
+
+    public int LocalUdpPort { get; private set; }
 
     private const int TimeoutSeconds = 3;
 
     private GnsConnection _masterTcpSocket;
     private GnsConnection _gameTcpSocket;
 
+    private CancellationTokenSource _masterServerCts;
+    private CancellationTokenSource _gameServerCts;
     private GnsConnection _udpClient;
 
-    private CancellationTokenSource _masterServerDisconnectCts;
-    private CancellationTokenSource _gameServerDisconnectCts;
-
-    private float _lastMessageReceivedTime;
+    private float _lastGameMessageTime;
 
     private void Start()
     {
-        TcpMessageReceived += _ => _lastMessageReceivedTime = Time.time;
-        UdpMessageReceived += _ => _lastMessageReceivedTime = Time.time;
+        GameMessageReceived += _ => _lastGameMessageTime = Time.time;
 
         ConnectToMasterServer();
     }
 
     private void Update()
     {
-        if (!IsConnected || Time.time - _lastMessageReceivedTime < TimeoutSeconds)
+        if (!IsConnectedToGameSever || Time.time - _lastGameMessageTime < TimeoutSeconds)
             return;
 
         Debug.Log("Connection timed out due to inactivity.");
         DisconnectGameServer();
+
         if(UIManager.Instance != null && UIManager.Instance.InfoUI != null)
             UIManager.Instance.InfoUI.Open("Connection timed out.", "OK", null);
     }
 
-    public async void ConnectToMasterServer()
-    {
-        DebugConnectionConfig debugConnectionConfig = Resources.Load<DebugConnectionConfig>("DebugConnectionConfig");
-
-        if (debugConnectionConfig == null)
+    protected override void OnDestroy()
         {
-            Debug.LogError("DebugConnectionConfig.asset doesn't exist. You need to create it (Create => Debug Connection Config) and put it in Resources folder");
+            base.OnDestroy();
 
-            return;
+            DisconnectGameServer(false);
+            DisconnectMasterServer(false);
         }
-
-        if (!IPAddress.TryParse(debugConnectionConfig.IpAddress, out IPAddress ipAddr))
-        {
-            Debug.LogError("IpAddress in DebugConnectionConfig.asset is invalid");
-
-            return;
-        }
-
-        CancellationTokenSource connectCts = new();
-        _masterServerDisconnectCts = new CancellationTokenSource();
-
-        UIManager.Instance.InfoUI.Open($"Connecting to master server\n{ipAddr}:{debugConnectionConfig.Port}", "", null, false);
-
-        CreateSocketResult result = await NetworkService.CreateTcpSocket(ipAddr, debugConnectionConfig.Port, TimeoutSeconds, connectCts.Token);
-
-        if (!result.Success)
-        {
-            switch (result.FailReason)
-            {
-                case FailReason.Unknown:
-                    UIManager.Instance.InfoUI.Open($"Failed to connect to server:\n{result.ErrorMessage}", "Try again", ConnectToMasterServer);
-                    break;
-
-                case FailReason.Timeout:
-                    UIManager.Instance.InfoUI.Open("Connection to master server timed out", "Try again", ConnectToMasterServer);
-
-                    break;
-
-                default:
-                    throw new ArgumentOutOfRangeException();
-            }
-
-            _masterServerDisconnectCts?.Cancel();
-            _masterServerDisconnectCts?.Dispose();
-            _masterServerDisconnectCts = null;
-
-            return;
-        }
-
-        Debug.Log("Connected to MasterServer via TCP");
-        _masterTcpSocket = result.Socket;
-
-        UIManager.Instance.InfoUI.Close();
-    }
 
     public async void ConnectToGameServer(string playerName)
     {
-        using CancellationTokenSource connectCts = new();
-        _gameServerDisconnectCts = new CancellationTokenSource();
+        bool success = await ConnectToGameServerInternal(playerName);
 
-        TcpSendMessageToMasterServer("1;");
-        string _ = await NetworkService.WaitForMessageAsync(_masterTcpSocket, connectCts.Token); // ToDo: Ignorujemy tutaj Init message od Master Server. Z tego wynika, że pewnie możemy ją na razie usunąć
-        string gameServerInfoMessage = await NetworkService.WaitForMessageAsync(_masterTcpSocket, connectCts.Token); // ToDO: Tu powinno być jakieś asynchroniczne oczekiwanie na odpowiednią wiadomość, bo możemy dostawać inne wiadomości
-        Debug.Log("Game server info message: " + gameServerInfoMessage);
-        string[] data = gameServerInfoMessage.Trim().TrimEnd('~').Split(";");
-        if (data.Length != 2)
-        {
-            Debug.Log($"Incorrect GameServerInfo message format. Message: {gameServerInfoMessage}");
-            DisconnectGameServer();
-            return;
-        }
-
-        if (!int.TryParse(data[1], out int port))
+        if (!success)
         {
             DisconnectGameServer();
-            Debug.Log($"Failed to parse port. Message: {gameServerInfoMessage}");
-            return;
+        }
+    }
+
+    public async void SendMessageToGameServer(string message, bool reliable)
+    {
+        if (reliable)
+        {
+            await NetworkService.SendMessageAsync(_gameTcpSocket, message);
+        }
+        else
+        {
+            await NetworkService.SendMessageAsync(_gameUdpClient, message);
+        }
+    }
+
+    public async void SendMessageToMasterServer(string message)
+    {
+        await NetworkService.SendMessageAsync(_masterTcpSocket, message);
+    }
+
+    public void DisconnectGameServer(bool openMainMenu = true, bool showInfo = false)
+    {
+        GameDisconnected?.Invoke();
+
+        IsConnectedToGameSever = false;
+
+        _gameServerCts?.Cancel();
+        _gameServerCts?.Dispose();
+        _gameServerCts = null;
+
+        _gameUdpClient?.Close();
+        NetworkService.CloseSocket(_gameTcpSocket);
+
+        if (openMainMenu && IsConnectedToMasterServer)
+        {
+            SceneLoader.OpenMainMenuAsync().Forget();
         }
 
-        Debug.Log($"Game server port {port}");
+        if (showInfo && IsConnectedToMasterServer)
+        {
+            if(UIManager.Instance != null && UIManager.Instance.InfoUI != null)
+                UIManager.Instance.InfoUI.Open("Disconnected from GAME server.", "OK", null);
+        }
+
+        Debug.Log("Disconnected from GameServer");
+    }
+
+    private async void ConnectToMasterServer()
+        {
+            await UniTask.WaitUntil(() => SceneLoader.IsUILoaded && UIManager.Instance != null && UIManager.Instance.InfoUI != null);
+
+            _masterServerCts?.Cancel();
+            _masterServerCts?.Dispose();
+            _masterServerCts = new CancellationTokenSource();
+
+            IsConnectedToMasterServer = false;
+
+            DebugConnectionConfig debugConnectionConfig = Resources.Load<DebugConnectionConfig>("DebugConnectionConfig");
+
+            if (debugConnectionConfig == null)
+            {
+                Debug.LogError("DebugConnectionConfig.asset doesn't exist. You need to create it (Create => Debug Connection Config) and put it in Resources folder");
+
+                return;
+            }
+
+            if (!IPAddress.TryParse(debugConnectionConfig.IpAddress, out IPAddress ipAddr))
+            {
+                Debug.LogError("IpAddress in DebugConnectionConfig.asset is invalid");
+
+                return;
+            }
+
+            UIManager.Instance.InfoUI.Open($"Connecting to master server\n{ipAddr}:{debugConnectionConfig.Port}", "", null, false);
+
+            CreateSocketResult result = await NetworkService.CreateTcpSocket(ipAddr, debugConnectionConfig.Port, TimeoutSeconds, _masterServerCts.Token);
+
+            if (!result.Success)
+            {
+                switch (result.FailReason)
+                {
+                    case FailReason.Unknown:
+                        UIManager.Instance.InfoUI.Open($"Failed to connect to server:\n{result.ErrorMessage}", "Try again", ConnectToMasterServer);
+                        break;
+
+                    case FailReason.Timeout:
+                        UIManager.Instance.InfoUI.Open("Connection to master server timed out", "Try again", ConnectToMasterServer);
+                        break;
+
+                    default:
+                        throw new ArgumentOutOfRangeException();
+                }
+
+                _masterServerCts?.Cancel();
+                _masterServerCts?.Dispose();
+                _masterServerCts = null;
+
+                return;
+            }
+
+            Debug.Log("Connected to MasterServer via TCP");
+            _masterTcpSocket = result.Socket;
+
+            NetworkService.StartTcpLoop(
+                _masterTcpSocket,
+                message => MasterMessageReceived?.Invoke(message),
+                () => DisconnectMasterServer(),
+                _masterServerCts.Token);
+
+            IsConnectedToMasterServer = true;
+            UIManager.Instance.InfoUI.Close();
+            MasterConnected?.Invoke();
+        }
+
+    private async UniTask<bool> ConnectToGameServerInternal(string playerName)
+    {
+        IsConnectedToGameSever = false;
+        _gameServerCts?.Cancel();
+        _gameServerCts?.Dispose();
+        _gameServerCts = new CancellationTokenSource();
+
+        UIManager.Instance.InfoUI.Open($"Hello {playerName}!\nWaiting for game server connection info", "Cancel", _gameServerCts.Cancel);
+
+        StartGameMessage startGameMessage = new(gameType: (int)GameManager.SelectedGameType);
+        SendMessageToMasterServer(startGameMessage.ToString());
+
+        await UniTask.WaitWhile(() => MasterServerManager.Instance.GameServerPort == null, cancellationToken: _gameServerCts.Token);
+        int port = MasterServerManager.Instance.GameServerPort!.Value;
 
         // ToDo: IpAddress should be also sent by master server
         DebugConnectionConfig debugConnectionConfig = Resources.Load<DebugConnectionConfig>("DebugConnectionConfig");
         IPAddress ipAddr = IPAddress.Parse(debugConnectionConfig.IpAddress);
 
-        UIManager.Instance.InfoUI.Open($"Hello {playerName}!\nConnecting to {debugConnectionConfig.IpAddress}:{port}", "Cancel", connectCts.Cancel);
+        UIManager.Instance.InfoUI.Open($"Hello {playerName}!\nConnecting to {debugConnectionConfig.IpAddress}:{port}", "Cancel", _gameServerCts.Cancel);
 
-        CreateSocketResult result = await NetworkService.CreateTcpSocket(ipAddr, port, TimeoutSeconds, connectCts.Token);
+        CreateSocketResult result = await NetworkService.CreateTcpSocket(ipAddr, port, TimeoutSeconds, _gameServerCts.Token);
 
         if (!result.Success)
         {
             switch (result.FailReason)
             {
                 case FailReason.Unknown:
-                    DisconnectGameServer();
-                    Debug.Log("Failed to connect to server. Check your internet connection.");
-                    return;
+                    UIManager.Instance.InfoUI.Open("Failed to connect to server. Check your internet connection.", "OK", null);
+                    return false;
 
                 case FailReason.Timeout:
-                    DisconnectGameServer();
                     UIManager.Instance.InfoUI.Open("Connection timed out.", "OK", null);
-                    return;
+                    return false;
 
                 case FailReason.Canceled:
-                    DisconnectGameServer();
-                    connectCts.Dispose();
                     Debug.LogWarning("User canceled connection");
-                    return;
+                    return false;
 
                 default:
                     throw new ArgumentOutOfRangeException();
@@ -164,47 +232,40 @@ public class ConnectionManager : Singleton<ConnectionManager>
         _gameTcpSocket = result.Socket;
 
         Debug.Log("Connected to GameServer via TCP");
-        string message = await NetworkService.WaitForMessageAsync(_gameTcpSocket, connectCts.Token);
-        string[] messageParts = message.Trim('~').Split(';');
+        string message = await NetworkService.WaitForMessageAsync(_gameTcpSocket, _gameServerCts.Token);
 
-        if (messageParts.Length != 3 || !int.TryParse(messageParts[0], out int messageType) || messageType != (int)GameManager.MessageType.ServerInfo) {
+        if (!GameServerInfoMessage.TryParse(message, out GameServerInfoMessage serverInfo))
+        {
             Debug.LogError("Incorrect ServerInfo message format: " +  message);
-            return;
-        }
-        if (!int.TryParse(messageParts[1], out int udpPort)) {
-            Debug.LogError("Failed parsing a UDP port: " +  messageParts[0]);
-            return;
-        }
-        if (!int.TryParse(messageParts[2], out int playerID)) {
-            Debug.LogError("Failed parsing a playerID: " + messageParts[1]);
-            return;
+            return false;
         }
 
-        PlayerID = playerID;
+        PlayerID = serverInfo.PlayerId;
 
-        Debug.Log($"Local player ID: {playerID}. GameServer UDP port: {udpPort}");
+        Debug.Log($"Local player ID: {PlayerID}. GameServer UDP port: {serverInfo.UdpPort}");
 
         NetworkService.CreateUdpClient(_gameTcpSocket, out _udpClient, out int udpLocalPort);
-        UdpLocalPort = udpLocalPort;
+        LocalUdpPort = udpLocalPort;
 
-        _lastMessageReceivedTime = Time.time;
-        IsConnected = true;
+        _lastGameMessageTime = Time.time;
+        IsConnectedToGameSever = true;
 
-        SceneLoader.StartGame();
+        await SceneLoader.StartGameAsync();
 
-        NetworkService.StartTcpLoopAsync(
+        NetworkService.StartTcpLoop(
             _gameTcpSocket,
-            tcpMessage => TcpMessageReceived?.Invoke(tcpMessage),
-            () =>
-            {
-                DisconnectGameServer();
-                if(UIManager.Instance != null && UIManager.Instance.InfoUI != null)
-                    UIManager.Instance.InfoUI.Open("Disconnected from server.", "OK", null);
-            },
-            _gameServerDisconnectCts.Token);
-        NetworkService.StartUdpLoopAsync(_udpClient, udpMessage => UdpMessageReceived?.Invoke(udpMessage), _gameServerDisconnectCts.Token);
+            tcpMessage => GameMessageReceived?.Invoke(tcpMessage),
+            () => DisconnectGameServer(showInfo: true),
+            _gameServerCts.Token);
+
+        NetworkService.StartUdpLoop(
+            _gameUdpClient,
+            udpMessage => GameMessageReceived?.Invoke(udpMessage),
+            _gameServerCts.Token);
 
         UIManager.Instance.InfoUI.Close();
+
+        return true;
     }
 
     public async void TcpSendMessageToGameServer(string message)
@@ -222,20 +283,27 @@ public class ConnectionManager : Singleton<ConnectionManager>
         await NetworkService.SendUdpMessageAsync(_udpClient, message);
     }
 
-    public void DisconnectGameServer(bool openUI = true)
+    private void DisconnectMasterServer(bool openMainMenu = true)
     {
-        _gameServerDisconnectCts?.Cancel();
-        _gameServerDisconnectCts?.Dispose();
-        _gameServerDisconnectCts = null;
-        IsConnected = false;
-        _udpClient?.Close();
+        MasterDisconnected?.Invoke();
 
-        NetworkService.CloseSocket(_gameTcpSocket);
+        if(IsConnectedToGameSever)
+            DisconnectGameServer(false);
 
-        if(openUI)
-            SceneLoader.OpenMainMenu();
+        IsConnectedToMasterServer = false;
 
-        Debug.Log("Disconnected from GameServer");
+        NetworkService.CloseSocket(_masterTcpSocket);
+
+        _masterServerCts?.Cancel();
+        _masterServerCts?.Dispose();
+        _masterServerCts = null;
+
+        if (openMainMenu)
+        {
+            SceneLoader.OpenMainMenuAsync().Forget();
+            Debug.LogWarning("Lost connection with master server!");
+            UIManager.Instance.InfoUI.Open("Lost connection with master server!", "Reconnect", ConnectToMasterServer);
+        }
     }
 
     private void OnDestroy()
@@ -247,4 +315,5 @@ public class ConnectionManager : Singleton<ConnectionManager>
         _masterServerDisconnectCts?.Dispose();
         _masterServerDisconnectCts = null;
     }
+
 }

@@ -32,7 +32,13 @@ void ConnectionService::runPendingSignalHandler() {
 Connection::Connection(
     int tcpFd,
     void(*onNewMessage)(const Connection& connection, const std::string& message),
-    sockaddr_in udpAddress): tcpFd(tcpFd), onNewMessage(onNewMessage), udpAddress(udpAddress) {}
+    void(*onDisconnected)(const Connection& connection),
+    sockaddr_in udpAddress
+    ):
+        tcpFd(tcpFd),
+        onNewMessage(onNewMessage),
+        onDisconnected(onDisconnected),
+        udpAddress(udpAddress) {}
 
 ConnectionService::ConnectionService(
     int tcpPort,
@@ -230,7 +236,7 @@ void ConnectionService::handleTcpMessage(int connectionFd) {
         return;
     }
 
-    Connection& connection = fdToConnection[connectionFd];
+    Connection& connection = fdToConnection.contains(connectionFd) ? fdToConnection[connectionFd] : additionalFdToConnection[connectionFd];
 
     char buffer[255];
     int count = read(connection.tcpFd, buffer, 255);
@@ -244,15 +250,21 @@ void ConnectionService::handleTcpMessage(int connectionFd) {
         return;
     }
 
+    printf("[ConnectionService] Received message from connection: %d, message: %.*s\n", connection.tcpFd, count, buffer);
     connection.inputBuffer += std::string(buffer, count);
 
     size_t pos = 0;
-    while ((pos = connection.inputBuffer.find('~')) != std::string::npos) {
+    while ((pos = connection.inputBuffer.find(messageEndChar)) != std::string::npos) {
         std::string message = connection.inputBuffer.substr(0, pos);
         connection.inputBuffer.erase(0, pos + 1);
 
         if(connection.onNewMessage != nullptr){
-            connection.onNewMessage(connection, message);
+            try{
+                connection.onNewMessage(connection, message);
+            }
+            catch(const std::exception& e){
+                printf("Error occurred while handling TCP message: %s\n Error: %s\n", buffer, e.what());
+            }
         }
     }
 }
@@ -268,8 +280,8 @@ void ConnectionService::closeConnection(int connectionFd){
 void ConnectionService::handleDisconnect(const Connection& connection){
     Connection closedConnection = connection;
 
-    if(onPlayerDisconnected != nullptr){
-        onPlayerDisconnected(connection);
+    if(connection.onDisconnected != nullptr){
+        connection.onDisconnected(connection);
     }
 
     fdToConnection.erase(closedConnection.tcpFd);
@@ -371,7 +383,11 @@ Connection& ConnectionService::createNewConnection(int fd, void(*onNewMessage)(c
     ee.data.fd = fd;
     epoll_ctl(epollDesc, EPOLL_CTL_ADD, fd, &ee);
 
-    fdToConnection.try_emplace(fd, fd, onNewMessage, udpAddress);
+    if(isAdditional){
+        additionalFdToConnection.try_emplace(fd, fd, onNewMessage, onDisconnected, udpAddress);
+        return additionalFdToConnection[fd];
+    }
 
+    fdToConnection.try_emplace(fd, fd, onNewMessage, onDisconnected, udpAddress);
     return fdToConnection[fd];
 }

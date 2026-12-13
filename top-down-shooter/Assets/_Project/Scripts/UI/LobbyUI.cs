@@ -1,48 +1,30 @@
-using System.Net;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
+using System.Collections.Generic;
 
 public class LobbyUI : UIWindow
 {
-    [SerializeField] private TMP_InputField _nameInputField;
-    [SerializeField] private TMP_InputField _addressInputField;
-    [SerializeField] private TMP_InputField _portInputField;
-
-    [SerializeField] private Button _joinButton;
-
-    public string PlayerName => _nameInputField.text;
+    [SerializeField] private GameObject _gameModeSelection;
+    [SerializeField] private List<Button> _gameModeButtons;
 
     protected override void Awake()
     {
         base.Awake();
-        _joinButton.onClick.AddListener(OnJoinButton);
-        _nameInputField.onValueChanged.AddListener(OnPlayerNameValueChanged);
+
+        for (int i = 0; i < _gameModeButtons.Count; i++)
+        {
+            int index = i;
+            _gameModeButtons[i].onClick.AddListener(() => OnGameModeSelected(index));
+            _gameModeButtons[i].GetComponentInChildren<TMP_Text>().text = ((GameType)index).ToString().Replace('_', ' ');
+        }
+
     }
 
-    private void OnJoinButton()
+    private void OnGameModeSelected(int gameTypeIndex)
     {
-        if(!int.TryParse(_portInputField.text, out int port)) {
-            UIManager.Instance.InfoUI.Open("Incorrect port!", "Ok", null);
-            return;
-        }
-        if(_nameInputField.text.Length == 0) {
-            UIManager.Instance.InfoUI.Open("Enter your name!", "Ok", null);
-            return;
-        }
-
-        if (!IPAddress.TryParse(_addressInputField.text, out IPAddress ipAddr)) {
-            UIManager.Instance.InfoUI.Open("Incorrect IP address!", "Ok", null);
-            return;
-        }
-        _nameInputField.text = _nameInputField.text.Replace('~', '.').Replace(':', '.').Replace(';', '.').Replace('!', '.');
-
-        ConnectionManager.Instance.ConnectToGameServer(_nameInputField.text);
+        GameManager.SetGameType(gameTypeIndex);
+        ConnectionManager.Instance.ConnectToGameServer(AccountManager.Instance.PlayerName);
         Close();
-    }
-
-    private void OnPlayerNameValueChanged(string value)
-    {
-        _nameInputField.text = value.Replace('~', '.').Replace(':', '.').Replace(';', '.').Replace('!', '.');
     }
 }

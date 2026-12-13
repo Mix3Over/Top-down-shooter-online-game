@@ -17,7 +17,8 @@ class Connection{
         int tcpFd;
         std::string inputBuffer;
         void(*onNewMessage)(const Connection& connection, const std::string& message);
-        
+        void(*onDisconnected)(const Connection& connection);
+
         sockaddr_in udpAddress;
         bool isUdpInitialized = false;
 
@@ -25,7 +26,12 @@ class Connection{
 
         Connection() = default;
 
-        Connection(int tcpFd, void(*onNewMessage)(const Connection& connection, const std::string& message), sockaddr_in udpAddress);
+        Connection(
+            int tcpFd,
+            void(*onNewMessage)(const Connection& connection, const std::string& message),
+            void(*onDisconnected)(const Connection& connection),
+            sockaddr_in udpAddress
+        );
 
         bool operator==(const Connection& other) const {
             return tcpFd == other.tcpFd;
@@ -55,27 +61,64 @@ class ConnectionService {
             void(*onNewUdpMessage)(char* messageBuffer)
         );
 
-        void listenForEvents(int timeout);  
-        
-        void sendTcpMessageTo(const Connection& connection, const std::string& message);
-        void sendTcpMessageToAllExcept(const Connection& connectionToSkip, const std::string& message);
-        void sendTcpMessageToAll(const std::string& message);
+        void listenForEvents(int timeout);
 
-        void sendUdpMessageTo(const Connection& connection, const std::string& message);
-        void sendUdpMessageToAll(const std::string& message);
         int getUdpPort() const;
         int getTcpPort() const;
 
         void closeAllConnections();
 
-        Connection& createNewConnection(int fd, void(*onNewMessage)(const Connection& connection, const std::string& message), sockaddr_in udpAddress);
+        Connection& createConnection(int fd, void(*onNewMessage)(const Connection& connection, const std::string& message), void(*onDisconnected)(const Connection& connection), sockaddr_in udpAddress, bool isAdditional);
+
+        template <typename MessageType>
+        void sendTcpMessageTo(const Connection& connection, MessageType& message){
+            const std::string builtMessage = message.Build() + messageEndChar;
+            sendTcpMessageTo(connection, builtMessage);
+        }
+
+        template <typename MessageType>
+        void sendTcpMessageToAllExcept(const Connection& connectionToSkip, MessageType& message){
+            const std::string builtMessage = message.Build() + messageEndChar;
+
+            for(auto [fd, connection] : fdToConnection){
+                if(connection == connectionToSkip){
+                    continue;
+                }
+
+                sendTcpMessageTo(connection, builtMessage);
+            }
+        }
+
+        template <typename MessageType>
+        void sendTcpMessageToAll(MessageType& message){
+            const std::string builtMessage = message.Build() + messageEndChar;
+
+            for(auto [fd, connection] : fdToConnection)
+                sendTcpMessageTo(connection, builtMessage);
+        }
+
+        template <typename MessageType>
+        void sendUdpMessageTo(const Connection& connection, MessageType& message){
+            const std::string builtMessage = message.Build() + messageEndChar;
+            sendUdpMessageTo(connection, builtMessage);
+        }
+
+        template <typename MessageType>
+        void sendUdpMessageToAll(MessageType& message){
+            const std::string builtMessage = message.Build() + messageEndChar;
+
+            for(auto [fd, connection] : fdToConnection)
+                sendUdpMessageTo(connection, builtMessage);
+        }
 
     private:
-        
+        static const char messageEndChar = '~';
+
         int port = -1;
         int epollDesc = -1;
         int nextGnsConnectionId = -2;
         std::unordered_map<int, Connection> fdToConnection;
+        std::unordered_map<int, Connection> additionalFdToConnection;
 
         ISteamNetworkingSockets* gns = nullptr;
         HSteamListenSocket gnsListenSocket = k_HSteamListenSocket_Invalid;
@@ -105,4 +148,7 @@ class ConnectionService {
         void handleTcpMessage(int connectionFd);
         void closeConnection(int connectionFd);
         void handleDisconnect(const Connection& connection);
+
+        void sendTcpMessageTo(const Connection& connection, const std::string& message);
+        void sendUdpMessageTo(const Connection& connection, const std::string& message);
 };

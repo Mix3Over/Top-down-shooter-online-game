@@ -22,7 +22,7 @@ public class PlayerTypeSelectionUI : UIWindow
     {
         Debug.Log("Button for player type " + playerType + " pressed");
         SelectedPlayerType = playerType;
-        GameManager.Instance.SpawnLocalPlayer(playerType);
+        GameManager.SpawnLocalPlayer(playerType);
         Close();
     }
 }

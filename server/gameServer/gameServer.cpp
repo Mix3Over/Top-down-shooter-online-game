@@ -8,50 +8,68 @@
 
 #include "common/utils.hpp"
 #include "common/connectionService.hpp"
-#include "common/messageBuilder.hpp"
-
+#include "common/GameType.hpp"
+#include "outgoingMessages.hpp"
+#include "incomingMessages.hpp"
 #include "player.hpp"
 #include "bullet.hpp"
+#include "playerTypeConfig.hpp"
 
-enum class SendMessage {
-    Init,
-    InitLocalPlayer,
-    InitPlayers,
-    AddRemotePlayer,
-    RemoveRemotePlayer,
-    BulletSpawn,
-    PlayerHit,
-    RemoveBullet,
-    PlayerScores,
-    MessageTypeCount // Must be last, used to count message types
-};
-
-enum class ReceiveMessage {
-    Init,
-    StartGame
-};
-
-const MessageBuilder messageBuilder((int)SendMessage::MessageTypeCount);
 ConnectionService connectionService;
 Connection* masterServerConnection;
 
 const int bulletLifetime = 128;
 const int ticksPerSecond = 32;
+const int noActivePlayerTimeout = 5000; // 5 seconds
 
 int tickCount = 0;
 
 int nextPlayerID = 0;
 int nextBulletID = 0;
 
+std::chrono::steady_clock::time_point lastActivePlayerTime;
+
+GameType currentGameType = GameType::FFA;
+
 std::unordered_map<int, Bullet> idToBullet;
 std::unordered_map<int, Player*> idToPlayer;
 std::unordered_map<const Connection*, Player> connectionToPlayerMap;
 
-void handleMsgInit(Player& player, const char* del);
-void handleMsgShoot(Player& player, const char* del);
+void handleMsgInit(Player& player, const incomingPlayerMessages::InitMessage& message);
+void handleMsgUdpUpdate(const incomingPlayerMessages::UDP_UpdateMessage& message);
+void handleSetGameModeMessage(const incomingMasterServerMessages::SetGameModeMessage& message);
+void spawnBulletForPlayer(Player& player);
+void playersUpdate(int deltaTime);
+
+void onMasterServerDisconnected(const Connection& connection) {
+    printf("[GameServer] Master server disconnected. Closing game server.\n");
+    connectionService.closeAllConnections();
+    exit(0);
+}
 
 void onNewMasterServerMessage(const Connection& connection, const std::string& message) {
-    printf("[G] Received message from master server: %s\n", message.c_str());
+    using namespace incomingMasterServerMessages;
+
+    printf("[GameServer] Received message from master server: %s\n", message.c_str());
+
+    auto messageParts = split(message, fieldSeparator);
+    Type messageType = (Type)std::stoi(messageParts[0].data());
+
+    switch (messageType){
+        case Type::SetGameMode: {
+            SetGameModeMessage setGameModeMessage;
+
+            if(!setGameModeMessage.TryParse(messageParts)){
+                printf("[GameServer] Failed to parse SetGameModeMessage: %s\n", message.c_str());
+                return;
+            }
+            handleSetGameModeMessage(setGameModeMessage);
+            break;
+        }
+        default:
+            printf("[GameServer] Unknown message type from master server: %d Message: %s\n", (int)messageType, message.c_str());
+            break;
+    }
 }
 
 void onNewConnection(Connection& connection) {
@@ -59,157 +77,210 @@ void onNewConnection(Connection& connection) {
     Player& newPlayer = connectionToPlayerMap[&connection];
     idToPlayer[newPlayer.id] = &newPlayer;
 
-    std::string initMessage = messageBuilder.createMessage((int)SendMessage::Init, connectionService.getUdpPort(), newPlayer.id);
+    outgoingMessages::Init initMessage{ 
+        .udpPort = connectionService.getUdpPort(), 
+        .playerId = newPlayer.id 
+    };
+
     connectionService.sendTcpMessageTo(*newPlayer.connection, initMessage);
 }
 
 void onNewTcpMessage(const Connection& connection, const std::string& message) {
+    using namespace incomingPlayerMessages;
+
     if(!connectionToPlayerMap.contains(&connection)) {
-        printf("[G] Received message from unknown connection\nSource: %d\nMessage: %s\n", connection.tcpFd, message.c_str());
+        printf("[GameServer] Received message from unknown connection\nSource: %d\nMessage: %s\n", connection.tcpFd, message.c_str());
         return;
     }
 
     Player& player = connectionToPlayerMap[&connection];
-    
-    std::vector<char> msgBuf(message.begin(), message.end());
-    msgBuf.push_back('\0');
 
-    const char* del = &messageBuilder.fieldSeparator;
-    char *t = strtok(msgBuf.data(), del);
+    Type messageType;
+    std::vector<std::string_view> messageParts;
     
-    if (!t) return;
-
-    char messageType = t[0];
+    splitMessage(message, messageParts, messageType);
 
     switch (messageType){
-        case 'I':
-            handleMsgInit(player, del);
+        case Type::Init: {
+            InitMessage initMessage;
+
+            if(!initMessage.TryParse(messageParts)){
+                printf("[GameServer] Failed to parse InitMessage: %s\n", message.c_str());
+                return;
+            }
+            handleMsgInit(player, initMessage);
             break;
-        case 'S':
-            handleMsgShoot(player, del);
-            break;
+        }
         default:
-            printf("[GS] Unknown message type: %c\n", messageType);
+            printf("[GameServer] Unknown message type from player: %d Message: %s\n", (int)messageType, message.c_str());
             break;
     }
 }
 
 void onNewUdpMessage(char* messageBuffer) {
-    const char *del = ";";
-    int playerId, positionX, positionY, rotation;
+    using namespace incomingPlayerMessages;
 
-    char *t = strtok(messageBuffer, del);
+    Type messageType;
+    std::vector<std::string_view> messageParts;
+    std::string message = std::string(messageBuffer);
+    
+    splitMessage(message, messageParts, messageType);
 
-    if(t == nullptr)       
-        return;        
-    playerId = atoi(t);
-    t = strtok(nullptr, del);
+    switch (messageType){
+        case Type::UDP_Update: {
+            UDP_UpdateMessage udpUpdateMessage;
 
-    if(t == nullptr)       
-        return;        
-    positionX = atoi(t);
-    t = strtok(nullptr, del);
+            if(!udpUpdateMessage.TryParse(messageParts)){
+                printf("[GameServer] Failed to parse UDP_UpdateMessage: %s\n", messageBuffer);
+                return;
+            }
 
-    if(t == nullptr)       
-        return;        
-    positionY = atoi(t);
-    t = strtok(nullptr, del);
-
-    if(t == nullptr)       
-        return;        
-    rotation = atoi(t);
-
-    idToPlayer[playerId]->positionX = positionX;
-    idToPlayer[playerId]->positionY = positionY;
-    idToPlayer[playerId]->rotation = rotation;
+            handleMsgUdpUpdate(udpUpdateMessage);
+            break;
+        }
+        default:
+            printf("[GameServer] Unknown UDP message type: %d Message: %s\n", (int)messageType, messageBuffer);
+            break;
+    }
 }
 
 void onPlayerDisconnected(const Connection& connection) {
     if(!connectionToPlayerMap.contains(&connection)) {
-        printf("Unknown connection disconnected\n");
+        printf("[GameServer] Unknown connection disconnected\n");
         return;
     }
 
     Player* player = &connectionToPlayerMap[&connection];
     idToPlayer.erase(player->id);
 
-    printf("Client Id: %d, tcpFd: %d disconnected\n", player->id, player->connection->tcpFd);
+    printf("[GameServer] Client Id: %d, tcpFd: %d disconnected\n", player->id, player->connection->tcpFd);
 
-    std::string discconnectMessage = messageBuilder.createMessage((int)SendMessage::RemoveRemotePlayer, player->id);
+    outgoingMessages::RemoveRemotePlayer removeMessage{ .playerId = player->id };
 
     connectionToPlayerMap.erase(&connection);
-    connectionService.sendTcpMessageToAll(discconnectMessage);
+    connectionService.sendTcpMessageToAll(removeMessage);
 }
 
-void handleMsgInit(Player& player, const char* del) {
-    char *t = strtok(nullptr, del);
-    int playerUdpPort = atoi(t);
-    t = strtok(nullptr, del);
-    std::string name = std::string(t);
-    t = strtok(nullptr, del);
-    int type = atoi(t);
-    t = strtok(nullptr, del);
-    int damage = atoi(t);
-    t = strtok(nullptr, del);
-    int bulletSpeed = atoi(t);
-    t = strtok(nullptr, del);
-    int hp = atoi(t);
+void handleSetGameModeMessage(const incomingMasterServerMessages::SetGameModeMessage& message) {
+    currentGameType = (GameType)message.gameMode;
+    printf("[GameServer] Game mode set to: %d\n", (int)currentGameType);
+}
 
-    player.Initialize(playerUdpPort, name, type, damage, bulletSpeed, hp);
+void handleMsgUdpUpdate(const incomingPlayerMessages::UDP_UpdateMessage& message) {
+   Player* player = idToPlayer[message.playerId];
+   player->inputMoveX=message.moveX;
+   player->inputMoveY=message.moveY;
+   player->rotation=message.rotation;
+   player->isShooting=message.isShooting;
+}
+
+void handleMsgInit(Player& player, const incomingPlayerMessages::InitMessage& message) {
+    
+    player.Initialize(message.udpPort, message.name, message.type);
     printf("[GameServer] Player initialized: %d\n", player.isAlive);
 
-    std::string initMessage = messageBuilder.createMessage((int)SendMessage::InitLocalPlayer, player.positionX, player.positionY);
+    outgoingMessages::InitLocalPlayer initMessage{ .positionX = player.positionX, .positionY = player.positionY };
     connectionService.sendTcpMessageTo(*player.connection, initMessage);
         
-    std::string records;
+    outgoingMessages::InitRemotePlayers initRemotePlayersMessage;
     for (const auto& [id, player] : idToPlayer) {
         if (!player->isAlive) continue;
-        records += messageBuilder.createRecord(
-            player->id, player->name, player->type,
-            player->positionX, player->positionY,
-            player->rotation, player->health);
+
+        initRemotePlayersMessage.addRecord(outgoingMessages::InitRemotePlayerRecord { 
+            .id = player->id, 
+            .name = player->name,
+            .type = player->type,
+            .positionX = player->positionX,
+            .positionY = player->positionY,
+            .rotation = player->rotation,
+            .health = player->health
+        });
     }
-    std::string map = messageBuilder.createMessage((int)SendMessage::InitPlayers, records);
-    connectionService.sendTcpMessageTo(*player.connection, map);
+    connectionService.sendTcpMessageTo(*player.connection, initRemotePlayersMessage);
 
-    std::string newPlayerMessage = messageBuilder.createMessage(
-        (int)SendMessage::AddRemotePlayer, 
-        player.id, player.name, player.type, 
-        player.positionX, player.positionY, player.rotation);
+    outgoingMessages::AddRemotePlayer addPlayerMessage{ 
+        .id = player.id,
+        .name = player.name,
+        .type = player.type,
+        .positionX = player.positionX,
+        .positionY = player.positionY,
+        .rotation = player.rotation,
+        .health = player.health
+    };
 
-    connectionService.sendTcpMessageToAll(newPlayerMessage);
+    connectionService.sendTcpMessageToAll(addPlayerMessage);
 }
 
-void handleMsgShoot(Player& player, const char* del) {
-    printf("[GameServer] Handling shoot message %d\n", player.isAlive);
-
-    char *t = strtok(nullptr, del);
-    int positionX = atoi(t);
-    t = strtok(nullptr, del);
-    int positionY = atoi(t);
-    t = strtok(nullptr, del);
-    int rotation = atoi(t);
-
-    if(!player.isAlive)
+void spawnBulletForPlayer(Player &player)
+{
+    if (!player.isAlive)
         return;
-    
-    Bullet bulletData {
+
+    Bullet bulletData{
         .id = nextBulletID++,
         .playerId = player.id,
-        .positionX = positionX,
-        .positionY = positionY,
-        .direction = rotation,
+        .positionX = player.positionX,
+        .positionY = player.positionY,
+        .direction = player.rotation,
         .speed = player.bulletSpeed,
         .lifetime = bulletLifetime,
-        .damage = player.damage
-    };
+        .damage = player.damage};
 
     idToBullet[bulletData.id] = bulletData;
 
-    printf("Player %d shot bullet %d at (%d, %d) with rotation %d\n", player.id, bulletData.id, positionX, positionY, rotation);
-    
-    std::string shootMessage = messageBuilder.createMessage((int)SendMessage::BulletSpawn, bulletData.id, bulletData.playerId, bulletData.positionX, bulletData.positionY, bulletData.direction);
+    printf("[GameServer] Player %d shot bullet %d at (%d, %d) with rotation %d\n", player.id, bulletData.id, player.positionX, player.positionY, player.rotation);
+
+    outgoingMessages::BulletSpawn shootMessage{
+        .id = bulletData.id,
+        .playerId = bulletData.playerId,
+        .positionX = bulletData.positionX,
+        .positionY = bulletData.positionY,
+        .direction = bulletData.direction};
+
     connectionService.sendTcpMessageToAll(shootMessage);
+}
+
+void playersUpdate(int deltaTime)
+{
+    auto now = std::chrono::steady_clock::now();
+
+    for (auto &[id, player] : idToPlayer)
+    {
+        if (!player->isInitialized || !player->isAlive)
+            continue;
+
+        float dirX = player->inputMoveX / 100.0f;
+        float dirY = player->inputMoveY / 100.0f;
+        float length = std::sqrt(dirX * dirX + dirY * dirY);
+
+        if (length > 1.0f)
+        {
+            dirX /= length;
+            dirY /= length;
+        }
+
+        player->positionX += (int)std::round(100.0f * player->movementSpeed * dirX * deltaTime / 1000.0f);
+        player->positionY += std::round(100.0f * player->movementSpeed * dirY * deltaTime / 1000.0f);
+
+        if (player->positionX > 3000)
+            player->positionX = 3000;
+        if (player->positionX < -3000)
+            player->positionX = -3000;
+        if (player->positionY > 2000)
+            player->positionY = 2000;
+        if (player->positionY < -2000)
+            player->positionY = -2000;
+
+        if (player->isShooting)
+        {
+            auto elapsedTime = std::chrono::duration_cast<std::chrono::milliseconds>(now - player->lastShootTime).count();
+            if (elapsedTime >= player->shootingCooldown)
+            {
+                player->lastShootTime = now;
+                spawnBulletForPlayer(*player);
+            }
+        }
+    }
 }
 
 void bulletsUpdate(int deltaTime) {
@@ -238,24 +309,25 @@ void bulletsUpdate(int deltaTime) {
                 
                 idToPlayer[player->id]->health -= bulletData.damage;
                 
-                printf("Player %d hit by bullet %d. Health: %d\n",
+                printf("[GameServer] Player %d hit by bullet %d. Health: %d\n",
                        player->id, bulletData.id, idToPlayer[player->id]->health);
 
                 
                 if (idToPlayer[player->id]->health <= 0) {
-                    printf("Player %d has died.\n", player->id);
+                    printf("[GameServer] Player %d has died.\n", player->id);
 
                     idToPlayer[player->id]->isAlive = false;
                     idToPlayer[bulletData.playerId]->points += 100;
                     idToPlayer[player->id]->health = 0;
+                    idToPlayer[player->id]->points = 0;
                 }
 
-                std::string hitMessage = messageBuilder.createMessage((int)SendMessage::PlayerHit,
-                    player->id, 
-                    bulletData.id,
-                    idToPlayer[player->id]->health,
-                    idToPlayer[player->id]->isAlive
-                );
+                outgoingMessages::PlayerHit hitMessage{ 
+                    .playerId = player->id, 
+                    .bulletId = bulletData.id, 
+                    .health = idToPlayer[player->id]->health, 
+                    .isAlive = idToPlayer[player->id]->isAlive 
+                };
 
                 connectionService.sendTcpMessageToAll(hitMessage);
 
@@ -271,8 +343,8 @@ void bulletsUpdate(int deltaTime) {
         bulletData.lifetime -= 1;
 
         if (bulletData.lifetime <= 0) {
-            std::string mess = messageBuilder.createMessage((int)SendMessage::RemoveBullet,bulletData.id);
-            connectionService.sendTcpMessageToAll(mess);
+            outgoingMessages::RemoveBullet removeMessage{ .id = bulletData.id };
+            connectionService.sendTcpMessageToAll(removeMessage);
 
             it = idToBullet.erase(it);
         } else {
@@ -287,30 +359,38 @@ void updatePlayersScore(){
         idToPlayer[i.first]->points += 1;
     }
 
-    std::string records;
+    outgoingMessages::PlayerScores scoreMessage;
     for(const auto& [id, player] : idToPlayer){
-        if(!player->isAlive)
+        if(!player->isInitialized)
             continue;
-        records += messageBuilder.createRecord(id, player->points);
+        scoreMessage.addRecord(outgoingMessages::PlayerScoreRecord { 
+            .id = player->id, 
+            .points = player->points 
+        });
     }
 
-    std::string scoreUpdate = messageBuilder.createMessage((int)SendMessage::PlayerScores, records);
-    connectionService.sendTcpMessageToAll(scoreUpdate);
+    connectionService.sendTcpMessageToAll(scoreMessage);
 }
 
 void sendUpdateToPlayers(){
-    std::string buffer = "M;";
+    outgoingMessages::UPD_Update updateMessage;
     for(const auto& [id, player] : idToPlayer){
         if(!player->isAlive)
             continue;
-        buffer = buffer + std::to_string(player->id) + ";" + std::to_string(player->positionX) + ";" + std::to_string(player->positionY) + ";" + std::to_string(player->rotation) + "!";
+
+        updateMessage.addRecord(outgoingMessages::UPD_UpdateRecord { 
+            .id = player->id, 
+            .positionX = player->positionX, 
+            .positionY = player->positionY, 
+            .rotation = player->rotation 
+        });
     }
-    buffer += "~";
-    
-    connectionService.sendUdpMessageToAll(buffer);
+
+    connectionService.sendUdpMessageToAll(updateMessage);
 }
 
 void tickUpdate(int deltaTime){
+    playersUpdate(deltaTime);
     sendUpdateToPlayers();
     if(tickCount % ticksPerSecond == 0){
         updatePlayersScore();
@@ -323,11 +403,12 @@ void tickUpdate(int deltaTime){
 void ctrl_c(int);
 
 int main(int argc, char **argv) {
-    if (argc != 2) 
-        error(1, 0, "Usage: %s <tcp-port>", argv[0]);
+    if (argc != 3) 
+        error(1, 0, "Usage: %s <tcp-port> <gamemode>", argv[0]);
 
     int masterServerFd = atoi(argv[1]);
-    printf("arg1 %d\n", masterServerFd);
+    currentGameType = (GameType)atoi(argv[2]);
+    printf("[GameServer] Started with port=%d, gameMode=%d\n", masterServerFd, (int)currentGameType);
 
     srand(time(0));
 
@@ -346,37 +427,58 @@ int main(int argc, char **argv) {
         onNewUdpMessage
     );
 
-    masterServerConnection = &connectionService.createNewConnection(masterServerFd, onNewMasterServerMessage, sockaddr_in{});
-    std::string message = std::to_string(connectionService.getTcpPort()) + '~';
-    printf("[G] Sending message to master server: %s\n", message.c_str());
-    connectionService.sendTcpMessageTo(*masterServerConnection, message);
+    masterServerConnection = &connectionService.createConnection(masterServerFd, onNewMasterServerMessage, onMasterServerDisconnected, sockaddr_in{}, true);
+    std::string message = std::to_string(connectionService.getTcpPort());
+
+    outgoingMasterServerMessages::GameServerInfo serverInfoMessage { 
+        .tcpPort = connectionService.getTcpPort() 
+    };  
+    printf("[GameServer] Sending message to master server: %s\n", message.c_str());
+    connectionService.sendTcpMessageTo(*masterServerConnection, serverInfoMessage);
 
     int cooldown = 1000 / ticksPerSecond;
-    auto lastTickTime = std::chrono::high_resolution_clock::now();
+
+    using namespace std::chrono;
+
+    auto lastTickTime = steady_clock::now();
+    lastActivePlayerTime = lastTickTime;
 
     while (true) {
-        auto duration = std::chrono::high_resolution_clock::now() - lastTickTime;
-        auto deltaTime = std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+        auto now = steady_clock::now();
+        auto deltaTime = duration_cast<milliseconds>(now - lastTickTime).count();
+
+        if(idToPlayer.empty()){
+            auto durationSinceLastActivePlayer = duration_cast<milliseconds>(now - lastActivePlayerTime).count();
+
+            if(durationSinceLastActivePlayer >= noActivePlayerTimeout){
+                printf("[GameServer] No active players for %d ms. Shutting down.\n", noActivePlayerTimeout);
+                ctrl_c(0);
+            }
+        } else {
+            lastActivePlayerTime = now;
+        }
 
         if(deltaTime >= cooldown){
+            if (deltaTime > 100) deltaTime = 100;
+            auto t0 = steady_clock::now();
             tickUpdate(deltaTime);
+
             tickCount++;
-            lastTickTime = std::chrono::high_resolution_clock::now();
+            lastTickTime = steady_clock::now();
             continue;
         }
 
-        int timeLeftToNextTick = cooldown - deltaTime;
+        int timeLeftToNextTick = cooldown - (int)deltaTime;
+        if (timeLeftToNextTick < 1) timeLeftToNextTick = 1;
+        if (timeLeftToNextTick > cooldown) timeLeftToNextTick = cooldown;
 
         connectionService.listenForEvents(timeLeftToNextTick);
     }
 }
 
 void ctrl_c(int) {
-    const char quitMsg[] = "[Server shutting down. Bye!]\n";
-    connectionService.sendTcpMessageToAll(quitMsg);
-
     connectionService.closeAllConnections();
 
-    printf("Closing server\n");
+    printf("[GameServer] Closing server\n");
     exit(0);
 }
