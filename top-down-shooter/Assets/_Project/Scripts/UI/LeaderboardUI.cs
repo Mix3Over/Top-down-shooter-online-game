@@ -35,7 +35,7 @@ public class LeaderboardUI : UIWindow
 
     private void UpdateLeaderboard()
     {
-        if (GameManager.Instance == null)
+        if (GameManager.Instance == null || GameManager.Instance.Players == null || GameManager.Instance.Players.Count == 0)
             return;
 
         List<Player> players = GameManager.Instance.Players.Values.ToList();

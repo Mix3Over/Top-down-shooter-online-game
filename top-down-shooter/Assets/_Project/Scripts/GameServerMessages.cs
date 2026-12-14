@@ -13,7 +13,8 @@ namespace GameServer
         PlayerHit,
         RemoveBullet,
         PlayersScores,
-        UpdUpdate
+        UpdUpdate,
+        MatchStateUpdate
     }
 
     [NetworkMessage((int)IncomingMessageType.GameServerInfo)]

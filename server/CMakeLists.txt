@@ -16,6 +16,7 @@ add_executable(masterServer
     masterServer/player.cpp
     masterServer/dbService.cpp
     common/connectionService.cpp
+    masterServer/gameServerData.cpp
     common/utils.cpp
 )
 

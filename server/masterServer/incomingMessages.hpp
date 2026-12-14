@@ -58,11 +58,16 @@ namespace incomingGameServerMessages {
 
     enum class Type {
         ServerStarted,
+        MatchStarted,
     };
 
     struct GameServerStarted : IncomingMessage<GameServerStarted> {
         int tcpPort = 0;
 
         auto Fields() { return std::tie(tcpPort); }
+    };
+
+    struct MatchStarted : IncomingMessage<MatchStarted> {
+        auto Fields() { return std::tie(); }
     };
 }

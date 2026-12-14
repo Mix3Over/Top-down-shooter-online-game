@@ -15,6 +15,7 @@ namespace outgoingMessages {
         RemoveBullet,
         PlayerScores,
         UPD_Update,
+        MatchStateUpdate,
     };
 
     struct Init : OutgoingMessage<Init> {
@@ -129,11 +130,23 @@ namespace outgoingMessages {
     struct UPD_Update : OutgoingMultilineMessage<UPD_Update, UPD_UpdateRecord> { 
         static constexpr Type MessageType = Type::UPD_Update;
     };
+
+    struct MatchStateUpdate : OutgoingMessage<MatchStateUpdate> {
+        static constexpr Type MessageType = Type::MatchStateUpdate;
+
+        int state;
+        int secondsLeft;
+        int currentPlayers;
+        int requiredPlayers;
+
+        auto Fields() const { return std::tie(state,secondsLeft,currentPlayers, requiredPlayers);}
+    };
 }
 
 namespace outgoingMasterServerMessages {
     enum class Type {
         GameServerInfo,
+        MatchStarted,
     };
 
     struct GameServerInfo : OutgoingMessage<GameServerInfo> {
@@ -142,5 +155,11 @@ namespace outgoingMasterServerMessages {
         int tcpPort;
 
         auto Fields() const { return std::tie(tcpPort); }
+    };
+
+    struct MatchStarted: OutgoingMessage<MatchStarted> {
+        static constexpr Type MessageType = Type::MatchStarted;
+
+        auto Fields() const { return std::tie();}
     };
 }

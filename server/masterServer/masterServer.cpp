@@ -28,12 +28,7 @@ std::unordered_map<int, Player*> accountIdToPlayer;
 std::unordered_map<const Connection*, Player> connectionToPlayerMap;
 
 // std::unordered_map<const Connection*, GameServerData> connectionToServerMap;
-GameServerData gameServerData;
-
-std::vector<Player*> playersWaitingForServer;
-
-bool isGameServerActive;
-bool isGameServerActivating;
+std::unordered_map<int, GameServerData> fdToGameServer;
 
 void ctrl_c(int);
 void handleMsgStartGame(Player& player, const incomingPlayerMessages::StartGameMessage& message);
@@ -57,28 +52,36 @@ bool isValidAccountInput(std::string_view value) {
 }
 
 void onGameServerDisconnected(const Connection& connection) {
-    printf("[MasterServer] Game server disconnected\n");
-    isGameServerActive = false;
-    isGameServerActivating = false;
-    gameServerData.isStarted = false;
-    gameServerData.tcpPort = -1;
+   if (fdToGameServer.contains(connection.tcpFd)){
+    const GameServerData& server = fdToGameServer[connection.tcpFd];
+    printf("[MasterServer] Game server disconnected (fd: %d, mode: %d, port: %d)\n", connection.tcpFd, static_cast<int>(server.gameType),server.tcpPort);
+    fdToGameServer.erase(connection.tcpFd);
+   } else {
+    printf("[MasterServer]: Unknown game server disconnected (fd: %d)\n", connection.tcpFd);
+   }
+
 }
 
-void handleServerStartedMessage(const incomingGameServerMessages::GameServerStarted& message) {
-    gameServerData.isStarted = true;
-    gameServerData.tcpPort = message.tcpPort;
+void handleServerStartedMessage(const Connection& connection, const incomingGameServerMessages::GameServerStarted& message) {
+    GameServerData& server = fdToGameServer[connection.tcpFd];
+    server.OnServerStarted(message.tcpPort);
 
-    printf("[MasterServer] Game server started on port: %d\n", message.tcpPort);
+    printf("[MasterServer] Game server (fd: %d, mode: %d) started on port: %d\n", connection.tcpFd, static_cast<int>(server.gameType), message.tcpPort);
 
-    for(auto player : playersWaitingForServer){
+    for(auto* player : server.waitingPlayers){
         // ToDo: Send also IpAddress
         outgoingMessages::GameServerInfo serverInfoMessage { .tcpPort = message.tcpPort };
-        printf("[MasterServer] Send game server info to player: %d\n", player->id);
+        printf("[MasterServer] Send game server info (port: %d) to player: %d\n",message.tcpPort, player->id);
         connectionService.sendTcpMessageTo(*player->connection, serverInfoMessage);
     }
-    playersWaitingForServer.clear();
-    isGameServerActivating = false;
-    isGameServerActive = true;
+    server.waitingPlayers.clear();
+}
+
+void handleMatchStartedMessage(const Connection& connection) {
+    GameServerData& server = fdToGameServer[connection.tcpFd];
+    server.isMatchStarted = true;
+    printf("[MasterServer] Game server (fd: %d, mode: %d, port: %d) match started.\n",
+    connection.tcpFd, static_cast<int>(server.gameType), server.tcpPort);
 }
 
 void sendPlayerCountMessageToAll(){
@@ -104,7 +107,17 @@ void onNewServerMessage(const Connection& connection, const std::string& message
                 printf("[MasterServer] Failed to parse GameServerStarted: %s\n", message.c_str());
                 return;
             }
-            handleServerStartedMessage(startedMessage);
+            handleServerStartedMessage(connection, startedMessage);
+            break;
+        }
+        case Type::MatchStarted: {
+            MatchStarted matchStartedMessage;
+
+            if(!matchStartedMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse MatchStarted: %s\n", message.c_str());
+                return;
+            }
+            handleMatchStartedMessage(connection);
             break;
         }
         default:
@@ -258,7 +271,10 @@ void onPlayerDisconnected(const Connection& connection) {
 
     Player& player = connectionToPlayerMap[&connection];
 
-    std::erase(playersWaitingForServer, &player);
+    for (auto& [fd,server] : fdToGameServer)
+    {
+        std::erase(server.waitingPlayers, &player);
+    }
 
     if (player.isLoggedIn) {
         accountIdToPlayer.erase(player.accountId);
@@ -295,6 +311,7 @@ int main(int argc, char **argv) {
     signal(SIGINT, ctrl_c);
     // prevent dead sockets from throwing pipe errors on write
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGCHLD, SIG_IGN);
 
     connectionService = ConnectionService(
         tcpPort,
@@ -329,31 +346,33 @@ void ctrl_c(int) {
     exit(0);
 }
 
-void startGameServer(int gameMode){
+int startGameServer(GameType gameType){
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
-        perror("socketpair"); return;
+        perror("socketpair"); return -1;
     }
 
     fcntl(sv[0], F_SETFL, fcntl(sv[0], F_GETFL) | O_NONBLOCK);
 
     pid_t pid = fork();
-    if (pid < 0) { perror("fork"); close(sv[0]); close(sv[1]); return; }
+    if (pid < 0) { perror("fork"); close(sv[0]); close(sv[1]); return -1; }
 
     if (pid == 0) {
         close(sv[0]);
         fcntl(sv[1], F_SETFD, fcntl(sv[1], F_GETFD) & ~FD_CLOEXEC);
 
         std::string fdstr = std::to_string(sv[1]);
-        std::string gameModeStr = std::to_string(gameMode);
+        std::string gameModeStr = std::to_string(static_cast<int>(gameType));
         execl("./build/gameServer", "gameServer", fdstr.c_str(), gameModeStr.c_str(), (char*)nullptr);
         _exit(127);
     }
 
     close(sv[1]);
 
-    connectionService.createConnection(sv[0], onNewServerMessage, onGameServerDisconnected, sockaddr_in{}, true);
-    printf("[MasterServer] Started game server (gamemode: %d). FD: %d GameServerFD: %d\n",gameMode, sv[0], sv[1]);
+    Connection& serverConn = connectionService.createConnection(sv[0], onNewServerMessage, onGameServerDisconnected, sockaddr_in{}, true);
+    fdToGameServer.emplace(sv[0], GameServerData(sv[0], serverConn, gameType));
+    printf("[MasterServer] Started game server (gamemode: %d). FD: %d GameServerFD: %d\n",static_cast<int>(gameType), sv[0], sv[1]);
+    return sv[0];
 }
 
 void handleMsgStartGame(Player& player, const incomingPlayerMessages::StartGameMessage& message) {
@@ -362,19 +381,37 @@ void handleMsgStartGame(Player& player, const incomingPlayerMessages::StartGameM
         return;
     }
 
-    printf("[MasterServer] Handling start game message for player %d (account %d) Gamemode: %d\n", player.id, player.accountId, message.gameMode);
-    if(isGameServerActive){
-        outgoingMessages::GameServerInfo gameServerInfoMessage { .tcpPort = gameServerData.tcpPort };
-        printf("[MasterServer] Sending game server info to player %d. Message: %s\n", player.id, gameServerInfoMessage.Build().c_str());
-        connectionService.sendTcpMessageTo(*player.connection, gameServerInfoMessage);
+    if (message.gameMode < 0 || message.gameMode > static_cast<int>(GameType::Team_LastManStanding)) {
+        printf("[MasterServer] Invalid game mode %d from player %d\n", message.gameMode, player.id);
         return;
     }
 
-    playersWaitingForServer.push_back(&player);
+    printf("[MasterServer] Handling start game message for player %d (account %d) Gamemode: %d\n", player.id, player.accountId, message.gameMode);
+    
+    GameType requestedType = static_cast<GameType>(message.gameMode);
+    GameServerData* targetServer = nullptr;
 
-    if(!isGameServerActivating){
-        isGameServerActivating = true;
-        startGameServer(message.gameMode);
+    for (auto& [fd,server] : fdToGameServer){
+        if (server.gameType == requestedType && !server.isMatchStarted){
+            targetServer = &server;
+            break;
+        }
+    }
+
+    if (targetServer != nullptr){
+        if (targetServer->isStarted){
+            outgoingMessages::GameServerInfo gameServerInfoMessage {.tcpPort=targetServer->tcpPort};
+            connectionService.sendTcpMessageTo(*player.connection,gameServerInfoMessage);
+        }else {
+            targetServer->waitingPlayers.push_back(&player);
+        }
+        return;
+        }
+        
+    int newServerFd = startGameServer(requestedType);
+    if (newServerFd != -1)
+    {
+        fdToGameServer[newServerFd].waitingPlayers.push_back(&player);
     }
 }
 

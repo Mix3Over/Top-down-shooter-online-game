@@ -35,11 +35,26 @@ std::unordered_map<int, Bullet> idToBullet;
 std::unordered_map<int, Player*> idToPlayer;
 std::unordered_map<const Connection*, Player> connectionToPlayerMap;
 
+enum class MatchState {
+    WaitingForPlayers,
+    Countdown,
+    InProgress
+};
+
+const int minPlayersToStart = 2;
+const int countdownDurationMs = 5000;
+
+MatchState matchState = MatchState::WaitingForPlayers;
+std::chrono::steady_clock::time_point countdownStartTime;
+int lastBroadcastedSecondsLeft = -1;
 void handleMsgInit(Player& player, const incomingPlayerMessages::InitMessage& message);
 void handleMsgUdpUpdate(const incomingPlayerMessages::UDP_UpdateMessage& message);
 void handleSetGameModeMessage(const incomingMasterServerMessages::SetGameModeMessage& message);
 void spawnBulletForPlayer(Player& player);
 void playersUpdate(int deltaTime);
+int getInitializedPlayersCount();
+void broadcastMatchState(int secondsLeft, int currentPlayers);
+void updateMatchState(bool forceBroadcast = false);
 
 void onMasterServerDisconnected(const Connection& connection) {
     printf("[GameServer] Master server disconnected. Closing game server.\n");
@@ -159,6 +174,7 @@ void onPlayerDisconnected(const Connection& connection) {
 
     connectionToPlayerMap.erase(&connection);
     connectionService.sendTcpMessageToAll(removeMessage);
+    updateMatchState(true);
 }
 
 void handleSetGameModeMessage(const incomingMasterServerMessages::SetGameModeMessage& message) {
@@ -167,11 +183,14 @@ void handleSetGameModeMessage(const incomingMasterServerMessages::SetGameModeMes
 }
 
 void handleMsgUdpUpdate(const incomingPlayerMessages::UDP_UpdateMessage& message) {
-   Player* player = idToPlayer[message.playerId];
-   player->inputMoveX=message.moveX;
-   player->inputMoveY=message.moveY;
-   player->rotation=message.rotation;
-   player->isShooting=message.isShooting;
+    if (!idToPlayer.contains(message.playerId))
+        return;
+
+    Player *player = idToPlayer[message.playerId];
+    player->inputMoveX = message.moveX;
+    player->inputMoveY = message.moveY;
+    player->rotation = message.rotation;
+    player->isShooting = (message.isShooting !=0);
 }
 
 void handleMsgInit(Player& player, const incomingPlayerMessages::InitMessage& message) {
@@ -209,6 +228,7 @@ void handleMsgInit(Player& player, const incomingPlayerMessages::InitMessage& me
     };
 
     connectionService.sendTcpMessageToAll(addPlayerMessage);
+    updateMatchState(true);
 }
 
 void spawnBulletForPlayer(Player &player)
@@ -271,7 +291,7 @@ void playersUpdate(int deltaTime)
         if (player->positionY < -2000)
             player->positionY = -2000;
 
-        if (player->isShooting)
+        if (matchState == MatchState::InProgress && player->isShooting)
         {
             auto elapsedTime = std::chrono::duration_cast<std::chrono::milliseconds>(now - player->lastShootTime).count();
             if (elapsedTime >= player->shootingCooldown)
@@ -354,9 +374,13 @@ void bulletsUpdate(int deltaTime) {
 }
 
 void updatePlayersScore(){
-    for(const auto& i : idToPlayer){
-        if(i.second->isAlive)
-        idToPlayer[i.first]->points += 1;
+    if (matchState == MatchState::InProgress)
+    {
+        for (const auto &i : idToPlayer)
+        {
+            if (i.second->isAlive)
+                idToPlayer[i.first]->points += 1;
+        }
     }
 
     outgoingMessages::PlayerScores scoreMessage;
@@ -389,7 +413,98 @@ void sendUpdateToPlayers(){
     connectionService.sendUdpMessageToAll(updateMessage);
 }
 
+int getInitializedPlayerCount(){
+    int count = 0;
+    for (const auto& [id,player]: idToPlayer){
+        if (player->isInitialized){
+            count++;
+        }
+    }
+    return count;
+}
+
+void broadcastMatchState(int secondsLeft, int currentPlayers) {
+    outgoingMessages::MatchStateUpdate stateMessage {
+        .state = static_cast<int>(matchState),
+        .secondsLeft = secondsLeft,
+        .currentPlayers = currentPlayers,
+        .requiredPlayers = minPlayersToStart
+    };
+
+    for (const auto& [id,player]: idToPlayer){
+        if (!player->isInitialized)
+        continue;
+        connectionService.sendTcpMessageTo(*player->connection,stateMessage);
+    }
+}
+
+void updateMatchState(bool forceBroadcast) {
+    int currentPlayers = getInitializedPlayerCount();
+    auto now = std::chrono::steady_clock::now();
+
+    if (matchState == MatchState::WaitingForPlayers) {
+        if (currentPlayers >= minPlayersToStart) {
+            matchState = MatchState::Countdown;
+            countdownStartTime = now;
+            lastBroadcastedSecondsLeft = countdownDurationMs / 1000;
+
+            printf("[GameServer]: Minimum players reached (%d/%d). Starting %ds countdown for mode: %d.\n",
+            currentPlayers, minPlayersToStart, lastBroadcastedSecondsLeft, static_cast<int>(currentGameType));
+            broadcastMatchState(lastBroadcastedSecondsLeft, currentPlayers);
+        } else if (forceBroadcast) {
+            broadcastMatchState(0, currentPlayers);
+        }
+        return;
+    }
+
+    if (matchState == MatchState::Countdown) {
+        if (currentPlayers < minPlayersToStart) {
+            matchState = MatchState::WaitingForPlayers;
+            lastBroadcastedSecondsLeft = -1;
+
+            printf("[GameServer] Player left during countdown (%d/%d). Waiting For Players.\n",
+            currentPlayers, minPlayersToStart);
+            broadcastMatchState(0, currentPlayers);
+            return;
+        }
+
+        auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - countdownStartTime).count();
+        if (elapsedMs >= countdownDurationMs) {
+            matchState = MatchState::InProgress;
+            lastBroadcastedSecondsLeft = 0;
+
+            for (auto& [id, player] : idToPlayer) {
+                player->points = 0;
+            }
+
+            printf("[GameServer] Match STARTED! (gameMode: %d, players: %d)\n",
+            static_cast<int>(currentGameType), currentPlayers);
+
+            outgoingMasterServerMessages::MatchStarted matchStartedMsg{};
+            connectionService.sendTcpMessageTo(*masterServerConnection, matchStartedMsg);
+
+            broadcastMatchState(0, currentPlayers);
+        } else {
+            int remainingMs = countdownDurationMs - static_cast<int>(elapsedMs);
+            int secondsLeft = (remainingMs + 999) / 1000;
+
+            if (secondsLeft != lastBroadcastedSecondsLeft || forceBroadcast) {
+                lastBroadcastedSecondsLeft = secondsLeft;
+                printf("[GameServer] Match starting in %ds...\n", secondsLeft);
+                broadcastMatchState(secondsLeft, currentPlayers);
+            }
+        }
+        return;
+    }
+
+    if (forceBroadcast) {
+        broadcastMatchState(0, currentPlayers);
+    }
+}
+
+
 void tickUpdate(int deltaTime){
+    updateMatchState();
     playersUpdate(deltaTime);
     sendUpdateToPlayers();
     if(tickCount % ticksPerSecond == 0){

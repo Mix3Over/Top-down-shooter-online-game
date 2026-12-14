@@ -48,7 +48,8 @@ public class GameManager : Singleton<GameManager>
             { IncomingMessageType.PlayerHit, PlayerHit },
             { IncomingMessageType.RemoveBullet, RemoveBullet },
             { IncomingMessageType.PlayersScores, UpdatePlayerScores },
-            { IncomingMessageType.UpdUpdate, OnUdpMessageReceived }
+            { IncomingMessageType.UpdUpdate, OnUdpMessageReceived },
+            { IncomingMessageType.MatchStateUpdate, HandleMatchStateUpdate }
         };
     }
 
@@ -324,5 +325,43 @@ public class GameManager : Singleton<GameManager>
         LocalPlayer.SetPositionAndRotation(position, 0f);
         _players[ConnectionManager.Instance.PlayerID] = LocalPlayer;
         _playerCamera.Target.TrackingTarget = LocalPlayer.transform;
+    }
+
+    private void HandleMatchStateUpdate(string message)
+    {
+        string[] topParts = message.Split('!');
+        if (topParts.Length < 2)
+            return;
+
+        string[] fields = topParts[1].Split(';');
+        if (fields.Length < 4 ||
+            !int.TryParse(fields[0], out int state) ||
+            !int.TryParse(fields[1], out int secondsLeft) ||
+            !int.TryParse(fields[2], out int currentPlayers) ||
+            !int.TryParse(fields[3], out int requiredPlayers))
+        {
+            Debug.LogWarning("Received unhandled message type: " + message);
+            return;
+        }
+
+        switch (state)
+        {
+            case 0:
+                UIManager.Instance.InfoUI.Open(
+                    $"Waiting for players ({currentPlayers}/{requiredPlayers})...",
+                    "", null, false);
+                break;
+
+            case 1:
+                UIManager.Instance.InfoUI.Open(
+                    $"Match starting in {secondsLeft}s\nPlayers: {currentPlayers}",
+                    "", null, false);
+                break;
+
+            case 2:
+                UIManager.Instance.InfoUI.Close();
+                Debug.Log("Match started!");
+                break;
+        }
     }
 }
