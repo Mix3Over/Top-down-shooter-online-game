@@ -136,6 +136,7 @@ namespace MasterServer
     [NetworkMessage((int)OutgoingMessageType.DeleteAccount)]
     public partial class DeleteAccountMessage
     {
+        public string Login;
         public string SessionToken;
         public string Password;
     }

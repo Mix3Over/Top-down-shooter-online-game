@@ -48,9 +48,10 @@ namespace incomingPlayerMessages {
     };
 
     struct DeleteAccountMessage : IncomingMessage<DeleteAccountMessage> {
+        std::string login;
         std::string sessionToken;
         std::string password;
-        auto Fields() { return std::tie(sessionToken, password); }
+        auto Fields() { return std::tie(login, sessionToken, password); }
     };
 }
 

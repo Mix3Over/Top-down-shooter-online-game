@@ -30,7 +30,7 @@ class dbService{
         outgoingMessages::AccountErrorCode login_sessionToken(std::string_view login, std::string_view sessionToken, int& playerId);
 
         outgoingMessages::AccountErrorCode logout(int playerId, std::string_view sessionToken);
-        outgoingMessages::AccountErrorCode deleteAccount(std::string_view sessionToken, std::string_view password);
+        outgoingMessages::AccountErrorCode deleteAccount(std::string_view login, std::string_view sessionToken, std::string_view password);
 
         bool getPlayerData(int playerId, dbPlayerData& playerData);
         bool setPlayerData(int playerId, const dbPlayerData& playerData);

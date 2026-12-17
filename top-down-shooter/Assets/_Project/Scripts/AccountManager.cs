@@ -134,7 +134,11 @@ public class AccountManager : Singleton<AccountManager>
 
         UIManager.Instance?.InfoUI?.Open("Deleting account...", "", null, false);
 
-        DeleteAccountMessage message = new(_sessionToken ?? string.Empty, password);
+        DeleteAccountMessage message = new(
+            PlayerPrefs.GetString(LoginPrefKey, string.Empty),
+            _sessionToken ?? string.Empty,
+            password);
+
         ConnectionManager.Instance.SendMessageToMasterServer(message.ToString());
     }
 

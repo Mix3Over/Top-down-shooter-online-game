@@ -445,7 +445,9 @@ void handleMsgCreateAccount(Player& player, const incomingPlayerMessages::Create
 
     std::string sessionToken;
     int accountId = -1;
+
     AccountErrorCode loginResult = db.login_password(message.login, message.password, sessionToken, accountId);
+    
     if (loginResult != AccountErrorCode::None) {
         sendResponse(loginResult);
         return;
@@ -651,13 +653,7 @@ void handleMsgDeleteAccount(Player& player, const incomingPlayerMessages::Delete
         return;
     }
 
-    if (!isValidAccountInput(message.password)) {
-        sendResponse(AccountErrorCode::InvalidFormat);
-        return;
-    }
-
-    std::string_view token = message.sessionToken.empty() ? std::string_view(player.sessionToken) : std::string_view(message.sessionToken);
-    AccountErrorCode deleteResult = db.deleteAccount(token, message.password);
+    AccountErrorCode deleteResult = db.deleteAccount(message.login, message.sessionToken, message.password);
     if (deleteResult != AccountErrorCode::None) {
         sendResponse(deleteResult);
         return;
