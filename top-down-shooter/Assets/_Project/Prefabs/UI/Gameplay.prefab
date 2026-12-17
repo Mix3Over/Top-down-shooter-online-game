@@ -190,7 +190,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 8679677103198878905, guid: 92b36cdaeee53e74ea73c0995f8032d9, type: 3}
       propertyPath: m_fontSize
-      value: 36.3
+      value: 32.65
       objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
@@ -549,30 +549,6 @@ PrefabInstance:
       propertyPath: m_AnchoredPosition.y
       value: 0
       objectReference: {fileID: 0}
-    - target: {fileID: 8956294151847841542, guid: c2f28983e19c3f14c8888773a09c47a7, type: 3}
-      propertyPath: _normalColor.a
-      value: 1
-      objectReference: {fileID: 0}
-    - target: {fileID: 8956294151847841542, guid: c2f28983e19c3f14c8888773a09c47a7, type: 3}
-      propertyPath: _localPlayerColor.a
-      value: 1
-      objectReference: {fileID: 0}
-    - target: {fileID: 8956294151847841542, guid: c2f28983e19c3f14c8888773a09c47a7, type: 3}
-      propertyPath: _localPlayerColor.b
-      value: 0.1718138
-      objectReference: {fileID: 0}
-    - target: {fileID: 8956294151847841542, guid: c2f28983e19c3f14c8888773a09c47a7, type: 3}
-      propertyPath: _localPlayerColor.g
-      value: 0.3679245
-      objectReference: {fileID: 0}
-    - target: {fileID: 8956294151847841542, guid: c2f28983e19c3f14c8888773a09c47a7, type: 3}
-      propertyPath: _localPlayerColor.r
-      value: 0.29205897
-      objectReference: {fileID: 0}
-    - target: {fileID: 8956294151847841542, guid: c2f28983e19c3f14c8888773a09c47a7, type: 3}
-      propertyPath: _leaderboardListParent
-      value: 
-      objectReference: {fileID: 8521014719259492848}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
     m_AddedGameObjects: []
@@ -592,11 +568,6 @@ MonoBehaviour:
 --- !u!224 &4668924664883387156 stripped
 RectTransform:
   m_CorrespondingSourceObject: {fileID: 464472805310713057, guid: c2f28983e19c3f14c8888773a09c47a7, type: 3}
-  m_PrefabInstance: {fileID: 5096238253878597621}
-  m_PrefabAsset: {fileID: 0}
---- !u!224 &8521014719259492848 stripped
-RectTransform:
-  m_CorrespondingSourceObject: {fileID: 3529062947075036677, guid: c2f28983e19c3f14c8888773a09c47a7, type: 3}
   m_PrefabInstance: {fileID: 5096238253878597621}
   m_PrefabAsset: {fileID: 0}
 --- !u!1001 &5592120713498451175

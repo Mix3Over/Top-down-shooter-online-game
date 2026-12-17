@@ -130,7 +130,7 @@ RectTransform:
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
   m_AnchoredPosition: {x: 0, y: 0}
-  m_SizeDelta: {x: 600, y: 500}
+  m_SizeDelta: {x: 600, y: 550}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!1001 &237507052290915849
 PrefabInstance:
@@ -147,6 +147,10 @@ PrefabInstance:
     - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
       propertyPath: m_text
       value: Password
+      objectReference: {fileID: 0}
+    - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
+      propertyPath: m_fontColor32.rgba
+      value: 4281545523
       objectReference: {fileID: 0}
     - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
       propertyPath: m_HorizontalAlignment
@@ -378,6 +382,10 @@ PrefabInstance:
     - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
       propertyPath: m_text
       value: Login
+      objectReference: {fileID: 0}
+    - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
+      propertyPath: m_fontColor32.rgba
+      value: 4281545523
       objectReference: {fileID: 0}
     - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
       propertyPath: m_HorizontalAlignment
@@ -748,7 +756,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 8679677103198878905, guid: 92b36cdaeee53e74ea73c0995f8032d9, type: 3}
       propertyPath: m_fontSize
-      value: 44.75
+      value: 32.65
       objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []

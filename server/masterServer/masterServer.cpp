@@ -27,7 +27,6 @@ std::unordered_map<int, Player*> idToPlayer;
 std::unordered_map<int, Player*> accountIdToPlayer;
 std::unordered_map<const Connection*, Player> connectionToPlayerMap;
 
-// std::unordered_map<const Connection*, GameServerData> connectionToServerMap;
 std::unordered_map<int, GameServerData> fdToGameServer;
 
 void ctrl_c(int);
@@ -74,6 +73,7 @@ void handleServerStartedMessage(const Connection& connection, const incomingGame
         printf("[MasterServer] Send game server info (port: %d) to player: %d\n",message.tcpPort, player->id);
         connectionService.sendTcpMessageTo(*player->connection, serverInfoMessage);
     }
+    
     server.waitingPlayers.clear();
 }
 
@@ -139,7 +139,7 @@ void onNewConnection(Connection& connection) {
     sendPlayerCountMessageToAll();
 }
 
-void onNewTcpMessage(const Connection& connection, const std::string& message) {
+void onNewPlayerMessage(const Connection& connection, const std::string& message) {
     using namespace incomingPlayerMessages;
     using outgoingMessages::AccountErrorCode;
 
@@ -316,7 +316,7 @@ int main(int argc, char **argv) {
     connectionService = ConnectionService(
         tcpPort,
         onNewConnection,
-        onNewTcpMessage,
+        onNewPlayerMessage,
         onPlayerDisconnected,
 
         false,

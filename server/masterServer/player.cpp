@@ -2,7 +2,6 @@
 #include <netdb.h>
 
 #include "player.hpp"
-#include "common/utils.hpp"
 
 Player::Player(int id, Connection& connection): id(id), connection(&connection) {}
 

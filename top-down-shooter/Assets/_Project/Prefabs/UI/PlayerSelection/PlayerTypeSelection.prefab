@@ -176,8 +176,20 @@ PrefabInstance:
       value: 72
       objectReference: {fileID: 0}
     - target: {fileID: 3461689189126648882, guid: 77560bcda3fb6a04abb6eb1a9e9a28c3, type: 3}
+      propertyPath: m_fontAsset
+      value: 
+      objectReference: {fileID: 11400000, guid: 800692cc6f64063499333cebfe2b1c29, type: 2}
+    - target: {fileID: 3461689189126648882, guid: 77560bcda3fb6a04abb6eb1a9e9a28c3, type: 3}
+      propertyPath: m_sharedMaterial
+      value: 
+      objectReference: {fileID: -5515330712979341035, guid: 800692cc6f64063499333cebfe2b1c29, type: 2}
+    - target: {fileID: 3461689189126648882, guid: 77560bcda3fb6a04abb6eb1a9e9a28c3, type: 3}
       propertyPath: m_enableAutoSizing
       value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 3461689189126648882, guid: 77560bcda3fb6a04abb6eb1a9e9a28c3, type: 3}
+      propertyPath: m_hasFontAssetChanged
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: 7734120592757793231, guid: 77560bcda3fb6a04abb6eb1a9e9a28c3, type: 3}
       propertyPath: m_Pivot.x
@@ -301,8 +313,24 @@ PrefabInstance:
       value: 72
       objectReference: {fileID: 0}
     - target: {fileID: 3968557819273211882, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
+      propertyPath: m_fontColor.b
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 3968557819273211882, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
+      propertyPath: m_fontColor.g
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 3968557819273211882, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
+      propertyPath: m_fontColor.r
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 3968557819273211882, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
       propertyPath: m_fontSizeMax
       value: 72
+      objectReference: {fileID: 0}
+    - target: {fileID: 3968557819273211882, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
+      propertyPath: m_fontColor32.rgba
+      value: 4294967295
       objectReference: {fileID: 0}
     - target: {fileID: 5472035888588972264, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
       propertyPath: m_Pivot.x
@@ -334,7 +362,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 5472035888588972264, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
       propertyPath: m_SizeDelta.y
-      value: 300
+      value: 138.9
       objectReference: {fileID: 0}
     - target: {fileID: 5472035888588972264, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
       propertyPath: m_LocalPosition.x
@@ -370,7 +398,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 5472035888588972264, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
       propertyPath: m_AnchoredPosition.y
-      value: -150
+      value: -303.8
       objectReference: {fileID: 0}
     - target: {fileID: 5472035888588972264, guid: 71f75e7378bb8144992c040601e3325d, type: 3}
       propertyPath: m_LocalEulerAnglesHint.x

@@ -13,12 +13,24 @@ PrefabInstance:
       value: TitleText
       objectReference: {fileID: 0}
     - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
-      propertyPath: m_fontStyle
-      value: 1
+      propertyPath: m_fontSize
+      value: 48
       objectReference: {fileID: 0}
+    - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
+      propertyPath: m_fontAsset
+      value: 
+      objectReference: {fileID: 11400000, guid: f1b24ca7ab8e21943a7d8dc30c628a38, type: 2}
     - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
       propertyPath: m_fontSizeMax
       value: 48
+      objectReference: {fileID: 0}
+    - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
+      propertyPath: m_sharedMaterial
+      value: 
+      objectReference: {fileID: -5798036111905719141, guid: f1b24ca7ab8e21943a7d8dc30c628a38, type: 2}
+    - target: {fileID: 1120509462494144329, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
+      propertyPath: m_hasFontAssetChanged
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: 8317986343024420939, guid: 9495898f6524f5f429b2159a94fd4087, type: 3}
       propertyPath: m_Pivot.x

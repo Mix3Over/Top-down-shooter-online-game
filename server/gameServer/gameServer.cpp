@@ -100,7 +100,7 @@ void onNewConnection(Connection& connection) {
     connectionService.sendTcpMessageTo(*newPlayer.connection, initMessage);
 }
 
-void onNewTcpMessage(const Connection& connection, const std::string& message) {
+void onNewPlayerMessage(const Connection& connection, const std::string& message) {
     using namespace incomingPlayerMessages;
 
     if(!connectionToPlayerMap.contains(&connection)) {
@@ -535,7 +535,7 @@ int main(int argc, char **argv) {
     connectionService = ConnectionService(
         RANDOM_PORT, 
         onNewConnection, 
-        onNewTcpMessage,
+        onNewPlayerMessage,
         onPlayerDisconnected,
 
         true, 

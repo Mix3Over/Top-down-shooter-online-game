@@ -90,15 +90,15 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 8680034665290764715, guid: b139e59c9cc98804abcfc39816507b0e, type: 3}
       propertyPath: m_Color.b
-      value: 0.6886792
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 8680034665290764715, guid: b139e59c9cc98804abcfc39816507b0e, type: 3}
       propertyPath: m_Color.g
-      value: 0.6886792
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 8680034665290764715, guid: b139e59c9cc98804abcfc39816507b0e, type: 3}
       propertyPath: m_Color.r
-      value: 0.6886792
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 8985183784451785514, guid: b139e59c9cc98804abcfc39816507b0e, type: 3}
       propertyPath: m_Name

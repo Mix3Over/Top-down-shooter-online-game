@@ -6,8 +6,6 @@ using UnityEngine;
 public class LeaderboardUI : UIWindow
 {
     [SerializeField] private Transform _leaderboardListParent;
-    [SerializeField] private Color _normalColor;
-    [SerializeField] private Color _localPlayerColor;
 
     private List<Transform> _children;
 
@@ -47,8 +45,9 @@ public class LeaderboardUI : UIWindow
 
         for (int i = 0; i < _children.Count &&  i < players.Count; i++)
         {
-            _children[i].GetChild(0).GetComponent<TMP_Text>().text = (i + 1) + " " + players[i].PlayerName;
-            _children[i].GetChild(0).GetComponent<TMP_Text>().color = GameManager.Instance.LocalPlayer == players[i] ? _localPlayerColor : _normalColor;
+            bool isLocalPlayer = GameManager.Instance.LocalPlayer == players[i];
+            string underline = isLocalPlayer ? "<u>" : "";
+            _children[i].GetChild(0).GetComponent<TMP_Text>().text = (i + 1) + " " + underline + players[i].PlayerName;
             _children[i].GetChild(1).GetComponent<TMP_Text>().text = players[i].Score.ToString();
             _children[i].gameObject.SetActive(true);
         }

@@ -2,6 +2,14 @@ using UnityEngine;
 
 public class UIWindow : MonoBehaviour
 {
+    private GameObject Content {
+        get {
+            if (_content == null)
+                _content = transform.GetChild(0).gameObject;
+
+            return _content;
+        }
+    }
     private GameObject _content;
 
     protected virtual void Awake()
@@ -12,11 +20,11 @@ public class UIWindow : MonoBehaviour
 
     public virtual void Open()
     {
-        _content.SetActive(true);
+        Content.SetActive(true);
     }
 
     public virtual void Close()
     {
-        _content.SetActive(false);
+        Content.SetActive(false);
     }
 }
