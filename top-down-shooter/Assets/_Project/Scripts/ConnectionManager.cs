@@ -95,6 +95,11 @@ public class ConnectionManager : Singleton<ConnectionManager>
     {
         GameDisconnected?.Invoke();
 
+        // Match windows (waiting, countdown, death, results) must not stay open in the main menu.
+        // When connecting failed there was no match yet, and the window shows the error instead.
+        if (openMainMenu && IsConnectedToGameSever && UIManager.Instance != null && UIManager.Instance.InfoUI != null)
+            UIManager.Instance.InfoUI.Close();
+
         IsConnectedToGameSever = false;
 
         _gameServerCts?.Cancel();
