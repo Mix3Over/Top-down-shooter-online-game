@@ -18,6 +18,7 @@ void Player::Initialize(int udpPort, std::string name, int type) {
     this->type = typeChoosed;
     this->damage = config.bulletDamage;
     this->health = config.startingHealth;
+    this->maxHealth = config.startingHealth;
     this->bulletSpeed = config.bulletSpeed;
     this->movementSpeed = config.movementSpeed;
     this->shootingCooldown = config.shootingCooldown;

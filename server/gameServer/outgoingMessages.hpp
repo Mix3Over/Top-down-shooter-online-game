@@ -16,6 +16,10 @@ namespace outgoingMessages {
         PlayerScores,
         UPD_Update,
         MatchStateUpdate,
+        PlayerTeams,
+        MatchProgress,
+        LocalPlayerDied,
+        MatchResults,
     };
 
     struct Init : OutgoingMessage<Init> {
@@ -140,6 +144,52 @@ namespace outgoingMessages {
         int requiredPlayers;
 
         auto Fields() const { return std::tie(state,secondsLeft,currentPlayers, requiredPlayers);}
+    };
+
+    struct PlayerTeamRecord : OutgoingMessage<PlayerTeamRecord> {
+        int id;
+        int team;
+
+        auto Fields() const { return std::tie(id, team); }
+    };
+
+    struct PlayerTeams : OutgoingMultilineMessage<PlayerTeams, PlayerTeamRecord> {
+        static constexpr Type MessageType = Type::PlayerTeams;
+    };
+
+    struct MatchProgress : OutgoingMessage<MatchProgress> {
+        static constexpr Type MessageType = Type::MatchProgress;
+
+        int secondsLeft; // -1: no time limit
+        int killLimit;   // 0: no kill limit
+        int team0Kills;
+        int team1Kills;
+        int zoneRadius;  // -1: no zone
+
+        auto Fields() const { return std::tie(secondsLeft, killLimit, team0Kills, team1Kills, zoneRadius); }
+    };
+
+    struct LocalPlayerDied : OutgoingMessage<LocalPlayerDied> {
+        static constexpr Type MessageType = Type::LocalPlayerDied;
+
+        int respawnSeconds; // -1: no respawn, the player becomes a spectator
+
+        auto Fields() const { return std::tie(respawnSeconds); }
+    };
+
+    struct MatchResultRecord : OutgoingMessage<MatchResultRecord> {
+        int id;
+        std::string name;
+        int team;
+        int kills;
+        int deaths;
+        int isWinner; // 0 for everyone: draw
+
+        auto Fields() const { return std::tie(id, name, team, kills, deaths, isWinner); }
+    };
+
+    struct MatchResults : OutgoingMultilineMessage<MatchResults, MatchResultRecord> {
+        static constexpr Type MessageType = Type::MatchResults;
     };
 }
 

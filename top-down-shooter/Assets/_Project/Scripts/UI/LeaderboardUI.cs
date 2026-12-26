@@ -47,7 +47,7 @@ public class LeaderboardUI : UIWindow
         {
             bool isLocalPlayer = GameManager.Instance.LocalPlayer == players[i];
             string underline = isLocalPlayer ? "<u>" : "";
-            _children[i].GetChild(0).GetComponent<TMP_Text>().text = (i + 1) + " " + underline + players[i].PlayerName;
+            _children[i].GetChild(0).GetComponent<TMP_Text>().text = (i + 1) + " " + underline + MatchModeController.ColorizeForTeam(players[i].PlayerName, players[i].Team);
             _children[i].GetChild(1).GetComponent<TMP_Text>().text = players[i].Score.ToString();
             _children[i].gameObject.SetActive(true);
         }

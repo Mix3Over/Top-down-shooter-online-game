@@ -5,9 +5,11 @@ public class Player : MonoBehaviour
 {
     public event Action HealthUpdated;
     public event Action Initialized;
+    public event Action TeamChanged;
 
     public bool IsInitialized { get; private set; }
     public int Score { get; private set; }
+    public int Team { get; private set; } = -1; // -1: no team
 
     public PlayerTypeData PlayerTypeData { get; private set; }
     public string PlayerName { get; private set; }
@@ -48,6 +50,12 @@ public class Player : MonoBehaviour
     {
         Health = health;
         HealthUpdated?.Invoke();
+    }
+
+    public void SetTeam(int team)
+    {
+        Team = team;
+        TeamChanged?.Invoke();
     }
 
     public void SetScore(int score)

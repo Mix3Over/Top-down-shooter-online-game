@@ -23,6 +23,7 @@ public class PlayerWorldUI : MonoBehaviour
         _player.HealthUpdated += OnPlayerHealthUpdated;
         _player.Initialized += OnPlayerHealthUpdated;
         _player.Initialized += UpdatePlayerName;
+        _player.TeamChanged += UpdatePlayerName;
 
         if (_player.IsInitialized) {
             OnPlayerHealthUpdated();
@@ -39,6 +40,6 @@ public class PlayerWorldUI : MonoBehaviour
 
     private void UpdatePlayerName()
     {
-        _playerName.text = _player.PlayerName;
+        _playerName.text = MatchModeController.ColorizeForTeam(_player.PlayerName, _player.Team);
     }
 }

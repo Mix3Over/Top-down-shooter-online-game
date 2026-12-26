@@ -27,6 +27,7 @@ add_executable(masterServer
 add_executable(gameServer
     gameServer/gameServer.cpp
     gameServer/player.cpp
+    gameServer/gameMode.cpp
     common/connectionService.cpp
     common/utils.cpp
 )

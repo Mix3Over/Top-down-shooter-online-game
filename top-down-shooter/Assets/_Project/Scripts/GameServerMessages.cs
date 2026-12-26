@@ -14,7 +14,11 @@ namespace GameServer
         RemoveBullet,
         PlayersScores,
         UpdUpdate,
-        MatchStateUpdate
+        MatchStateUpdate,
+        PlayerTeams,
+        MatchProgress,
+        LocalPlayerDied,
+        MatchResults
     }
 
     [NetworkMessage((int)IncomingMessageType.GameServerInfo)]
@@ -100,6 +104,40 @@ namespace GameServer
         public int PositionX;
         public int PositionY;
         public int Rotation;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.PlayerTeams, true)]
+    public partial class PlayerTeamMessage
+    {
+        public int PlayerId;
+        public int Team;
+    }
+
+    [NetworkMessage((int)IncomingMessageType.MatchProgress)]
+    public partial class MatchProgressMessage
+    {
+        public int SecondsLeft; // -1: no time limit
+        public int KillLimit; // 0: no kill limit
+        public int Team0Kills;
+        public int Team1Kills;
+        public int ZoneRadius; // -1: no zone
+    }
+
+    [NetworkMessage((int)IncomingMessageType.LocalPlayerDied)]
+    public partial class LocalPlayerDiedMessage
+    {
+        public int RespawnSeconds; // -1: no respawn, the player becomes a spectator
+    }
+
+    [NetworkMessage((int)IncomingMessageType.MatchResults, true)]
+    public partial class MatchResultMessage
+    {
+        public int PlayerId;
+        public string PlayerName;
+        public int Team;
+        public int Kills;
+        public int Deaths;
+        public int IsWinner;
     }
 
     public enum OutgoingMessageType

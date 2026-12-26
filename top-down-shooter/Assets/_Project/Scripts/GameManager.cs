@@ -33,10 +33,13 @@ public class GameManager : Singleton<GameManager>
     private readonly Dictionary<int, Bullet> _bullets = new ();
 
     private Dictionary<IncomingMessageType, Action<string>> _incomingMessagesHandlers;
+    private MatchModeController _matchMode;
 
     protected override void Awake()
     {
         base.Awake();
+
+        _matchMode = gameObject.AddComponent<MatchModeController>();
 
         _incomingMessagesHandlers = new Dictionary<IncomingMessageType, Action<string>>
         {
@@ -49,7 +52,11 @@ public class GameManager : Singleton<GameManager>
             { IncomingMessageType.RemoveBullet, RemoveBullet },
             { IncomingMessageType.PlayersScores, UpdatePlayerScores },
             { IncomingMessageType.UpdUpdate, OnUdpMessageReceived },
-            { IncomingMessageType.MatchStateUpdate, HandleMatchStateUpdate }
+            { IncomingMessageType.MatchStateUpdate, HandleMatchStateUpdate },
+            { IncomingMessageType.PlayerTeams, _matchMode.HandlePlayerTeams },
+            { IncomingMessageType.MatchProgress, _matchMode.HandleMatchProgress },
+            { IncomingMessageType.LocalPlayerDied, _matchMode.HandleLocalPlayerDied },
+            { IncomingMessageType.MatchResults, _matchMode.HandleMatchResults }
         };
     }
 
@@ -154,12 +161,16 @@ public class GameManager : Singleton<GameManager>
             return;
         }
 
-        if(!_bullets.TryGetValue(hitMessage.BulletId, out Bullet bullet)) {
-            Debug.LogWarning($"Bullet with ID:{hitMessage.BulletId} doesn't exist");
-            return;
-        }
+        // BulletId is negative when the damage comes from the zone
+        if (hitMessage.BulletId >= 0)
+        {
+            if(!_bullets.TryGetValue(hitMessage.BulletId, out Bullet bullet)) {
+                Debug.LogWarning($"Bullet with ID:{hitMessage.BulletId} doesn't exist");
+                return;
+            }
 
-        Destroy(bullet.gameObject);
+            Destroy(bullet.gameObject);
+        }
 
         if (!_players.TryGetValue(hitMessage.PlayerId, out Player player)) {
             Debug.LogWarning($"Player with ID:{hitMessage.PlayerId} doesn't exist");
@@ -179,13 +190,18 @@ public class GameManager : Singleton<GameManager>
             return;
         }
 
-        player.SetScore(0);
+        // In the other modes points are kept and the server decides about respawning
+        bool isFreeForAll = SelectedGameType == GameType.FFA;
+
+        if (isFreeForAll)
+            player.SetScore(0);
         PlayerScoresUpdated?.Invoke();
 
         Destroy(player.gameObject);
 
         if(playerId == ConnectionManager.Instance.PlayerID) {
-            UIManager.Instance.InfoUI.Open("You died", "Play again", UIManager.Instance.PlayerTypeSelectionUI.Open);
+            if (isFreeForAll)
+                UIManager.Instance.InfoUI.Open("You died", "Play again", UIManager.Instance.PlayerTypeSelectionUI.Open);
         } else {
             _players.Remove(playerId);
         }
@@ -312,6 +328,12 @@ public class GameManager : Singleton<GameManager>
         player.Init(_playerTypes[playerTypeIndex], playerName, health);
         player.SetPositionAndRotation(position, 0f);
         _players[playerId] = player;
+        _matchMode.OnPlayerSpawned(playerId, player);
+    }
+
+    public void SetCameraTarget(Transform target)
+    {
+        _playerCamera.Target.TrackingTarget = target;
     }
 
     private void SpawnLocalPlayer(Vector3 position, int playerTypeIndex)
@@ -324,7 +346,8 @@ public class GameManager : Singleton<GameManager>
 
         LocalPlayer.SetPositionAndRotation(position, 0f);
         _players[ConnectionManager.Instance.PlayerID] = LocalPlayer;
-        _playerCamera.Target.TrackingTarget = LocalPlayer.transform;
+        SetCameraTarget(LocalPlayer.transform);
+        _matchMode.OnPlayerSpawned(ConnectionManager.Instance.PlayerID, LocalPlayer);
     }
 
     private void HandleMatchStateUpdate(string message)

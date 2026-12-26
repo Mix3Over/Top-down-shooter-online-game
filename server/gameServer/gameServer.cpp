@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <signal.h>
@@ -14,6 +15,7 @@
 #include "player.hpp"
 #include "bullet.hpp"
 #include "playerTypeConfig.hpp"
+#include "gameMode.hpp"
 
 ConnectionService connectionService;
 Connection* masterServerConnection;
@@ -38,7 +40,8 @@ std::unordered_map<const Connection*, Player> connectionToPlayerMap;
 enum class MatchState {
     WaitingForPlayers,
     Countdown,
-    InProgress
+    InProgress,
+    Finished
 };
 
 const int minPlayersToStart = 2;
@@ -47,6 +50,11 @@ const int countdownDurationMs = 5000;
 MatchState matchState = MatchState::WaitingForPlayers;
 std::chrono::steady_clock::time_point countdownStartTime;
 int lastBroadcastedSecondsLeft = -1;
+
+std::chrono::steady_clock::time_point matchStartTime;
+std::chrono::steady_clock::time_point lastZoneDamageTime;
+outgoingMessages::MatchResults matchResults;
+
 void handleMsgInit(Player& player, const incomingPlayerMessages::InitMessage& message);
 void handleMsgUdpUpdate(const incomingPlayerMessages::UDP_UpdateMessage& message);
 void handleSetGameModeMessage(const incomingMasterServerMessages::SetGameModeMessage& message);
@@ -55,6 +63,11 @@ void playersUpdate(int deltaTime);
 int getInitializedPlayersCount();
 void broadcastMatchState(int secondsLeft, int currentPlayers);
 void updateMatchState(bool forceBroadcast = false);
+void startMatchRules();
+void onPlayerKilled(Player& player, int killerId);
+void sendPlayerTeams();
+void sendMatchProgress();
+void addSpectator(Player& player, const incomingPlayerMessages::InitMessage& message);
 
 void onMasterServerDisconnected(const Connection& connection) {
     printf("[GameServer] Master server disconnected. Closing game server.\n");
@@ -194,8 +207,28 @@ void handleMsgUdpUpdate(const incomingPlayerMessages::UDP_UpdateMessage& message
 }
 
 void handleMsgInit(Player& player, const incomingPlayerMessages::InitMessage& message) {
-    
+    const GameModeConfig& config = getGameModeConfig(currentGameType);
+
+    if (config.hasMatchRules) {
+        // Choosing a class again would revive or heal the player. Respawning is up to the server.
+        if (player.isInitialized)
+            return;
+
+        if (matchState == MatchState::Finished || (matchState == MatchState::InProgress && !config.canRespawn)) {
+            addSpectator(player, message);
+            return;
+        }
+    }
+
     player.Initialize(message.udpPort, message.name, message.type);
+
+    if (config.hasMatchRules && matchState == MatchState::InProgress) {
+        player.isParticipant = true;
+        if (config.isTeamMode)
+            player.team = getSmallerTeam(idToPlayer);
+        placeAtSpawnPoint(player, idToPlayer);
+    }
+
     printf("[GameServer] Player initialized: %d\n", player.isAlive);
 
     outgoingMessages::InitLocalPlayer initMessage{ .positionX = player.positionX, .positionY = player.positionY };
@@ -229,6 +262,11 @@ void handleMsgInit(Player& player, const incomingPlayerMessages::InitMessage& me
 
     connectionService.sendTcpMessageToAll(addPlayerMessage);
     updateMatchState(true);
+
+    if (config.hasMatchRules && matchState == MatchState::InProgress) {
+        sendPlayerTeams();
+        sendMatchProgress();
+    }
 }
 
 void spawnBulletForPlayer(Player &player)
@@ -244,7 +282,8 @@ void spawnBulletForPlayer(Player &player)
         .direction = player.rotation,
         .speed = player.bulletSpeed,
         .lifetime = bulletLifetime,
-        .damage = player.damage};
+        .damage = player.damage,
+        .team = player.team};
 
     idToBullet[bulletData.id] = bulletData;
 
@@ -317,7 +356,7 @@ void bulletsUpdate(int deltaTime) {
         for (const auto& playerEntry : idToPlayer) {
             const auto& player = playerEntry.second;
 
-            if (player->id == bulletData.playerId || !player->isAlive)
+            if (player->id == bulletData.playerId || !player->isAlive || player->IsAllyOf(bulletData.team))
                 continue; 
 
             long dx = bulletData.positionX - player->positionX;
@@ -336,10 +375,7 @@ void bulletsUpdate(int deltaTime) {
                 if (idToPlayer[player->id]->health <= 0) {
                     printf("[GameServer] Player %d has died.\n", player->id);
 
-                    idToPlayer[player->id]->isAlive = false;
-                    idToPlayer[bulletData.playerId]->points += 100;
-                    idToPlayer[player->id]->health = 0;
-                    idToPlayer[player->id]->points = 0;
+                    onPlayerKilled(*player, bulletData.playerId);
                 }
 
                 outgoingMessages::PlayerHit hitMessage{ 
@@ -374,7 +410,7 @@ void bulletsUpdate(int deltaTime) {
 }
 
 void updatePlayersScore(){
-    if (matchState == MatchState::InProgress)
+    if (matchState == MatchState::InProgress && !getGameModeConfig(currentGameType).hasMatchRules)
     {
         for (const auto &i : idToPlayer)
         {
@@ -484,6 +520,7 @@ void updateMatchState(bool forceBroadcast) {
             connectionService.sendTcpMessageTo(*masterServerConnection, matchStartedMsg);
 
             broadcastMatchState(0, currentPlayers);
+            startMatchRules();
         } else {
             int remainingMs = countdownDurationMs - static_cast<int>(elapsedMs);
             int secondsLeft = (remainingMs + 999) / 1000;
@@ -502,16 +539,234 @@ void updateMatchState(bool forceBroadcast) {
     }
 }
 
+int getMatchTimeMs() {
+    return (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - matchStartTime).count();
+}
+
+void sendPlayerTeams() {
+    if (!getGameModeConfig(currentGameType).isTeamMode)
+        return;
+
+    outgoingMessages::PlayerTeams teamsMessage;
+    for (const auto& [id, player] : idToPlayer) {
+        if (player->team >= 0)
+            teamsMessage.addRecord(outgoingMessages::PlayerTeamRecord { .id = id, .team = player->team });
+    }
+    connectionService.sendTcpMessageToAll(teamsMessage);
+}
+
+void sendMatchProgress() {
+    const GameModeConfig& config = getGameModeConfig(currentGameType);
+    int matchTimeMs = getMatchTimeMs();
+
+    outgoingMessages::MatchProgress progressMessage {
+        .secondsLeft = config.timeLimitMs > 0 ? std::max(0, (config.timeLimitMs - matchTimeMs + 999) / 1000) : -1,
+        .killLimit = config.killLimit,
+        .team0Kills = getTeamKills(idToPlayer, 0),
+        .team1Kills = getTeamKills(idToPlayer, 1),
+        .zoneRadius = config.hasShrinkingZone ? getZoneRadius(matchTimeMs) : -1
+    };
+    connectionService.sendTcpMessageToAll(progressMessage);
+}
+
+void startMatchRules() {
+    const GameModeConfig& config = getGameModeConfig(currentGameType);
+    if (!config.hasMatchRules)
+        return;
+
+    matchStartTime = std::chrono::steady_clock::now();
+    lastZoneDamageTime = matchStartTime;
+
+    if (config.isTeamMode)
+        assignTeams(idToPlayer);
+
+    for (auto& [id, player] : idToPlayer) {
+        if (!player->isInitialized)
+            continue;
+        player->isParticipant = true;
+        placeAtSpawnPoint(*player, idToPlayer);
+    }
+
+    sendPlayerTeams();
+    sendMatchProgress();
+}
+
+// Joined after an elimination match started: receives the game state, but doesn't play
+void addSpectator(Player& player, const incomingPlayerMessages::InitMessage& message) {
+    player.Initialize(message.udpPort, message.name, message.type);
+    player.isAlive = false;
+    player.health = 0;
+
+    outgoingMessages::InitRemotePlayers playersMessage;
+    for (const auto& [id, other] : idToPlayer) {
+        if (!other->isAlive)
+            continue;
+
+        playersMessage.addRecord(outgoingMessages::InitRemotePlayerRecord {
+            .id = other->id,
+            .name = other->name,
+            .type = other->type,
+            .positionX = other->positionX,
+            .positionY = other->positionY,
+            .rotation = other->rotation,
+            .health = other->health
+        });
+    }
+    connectionService.sendTcpMessageTo(*player.connection, playersMessage);
+
+    outgoingMessages::LocalPlayerDied spectateMessage { .respawnSeconds = -1 };
+    connectionService.sendTcpMessageTo(*player.connection, spectateMessage);
+
+    sendPlayerTeams();
+    if (matchState == MatchState::Finished)
+        connectionService.sendTcpMessageTo(*player.connection, matchResults);
+}
+
+// killerId: -1 when the player was killed by the zone
+void onPlayerKilled(Player& player, int killerId) {
+    const GameModeConfig& config = getGameModeConfig(currentGameType);
+
+    player.isAlive = false;
+    player.health = 0;
+
+    // The killer could have left the game while the bullet was still flying
+    auto killerEntry = idToPlayer.find(killerId);
+    Player* killer = killerEntry != idToPlayer.end() ? killerEntry->second : nullptr;
+
+    if (!config.hasMatchRules) {
+        if (killer != nullptr)
+            killer->points += 100;
+        player.points = 0;
+        return;
+    }
+
+    if (killer != nullptr) {
+        killer->kills++;
+        killer->points = killer->kills;
+    }
+
+    player.deaths++;
+    player.deathTime = std::chrono::steady_clock::now();
+
+    outgoingMessages::LocalPlayerDied diedMessage { .respawnSeconds = config.canRespawn ? respawnDelayMs / 1000 : -1 };
+    connectionService.sendTcpMessageTo(*player.connection, diedMessage);
+}
+
+void respawnPlayers() {
+    auto now = std::chrono::steady_clock::now();
+
+    for (auto& [id, player] : idToPlayer) {
+        if (!player->isParticipant || player->isAlive || now - player->deathTime < std::chrono::milliseconds(respawnDelayMs))
+            continue;
+
+        placeAtSpawnPoint(*player, idToPlayer);
+        player->health = player->maxHealth;
+        player->inputMoveX = 0;
+        player->inputMoveY = 0;
+        player->isShooting = false;
+        player->isAlive = true;
+
+        outgoingMessages::InitLocalPlayer initMessage { .positionX = player->positionX, .positionY = player->positionY };
+        connectionService.sendTcpMessageTo(*player->connection, initMessage);
+
+        outgoingMessages::AddRemotePlayer addPlayerMessage {
+            .id = player->id,
+            .name = player->name,
+            .type = player->type,
+            .positionX = player->positionX,
+            .positionY = player->positionY,
+            .rotation = player->rotation,
+            .health = player->health
+        };
+        connectionService.sendTcpMessageToAll(addPlayerMessage);
+    }
+}
+
+void applyZoneDamage() {
+    auto now = std::chrono::steady_clock::now();
+    if (now - lastZoneDamageTime < std::chrono::seconds(1))
+        return;
+    lastZoneDamageTime = now;
+
+    int zoneRadius = getZoneRadius(getMatchTimeMs());
+
+    for (auto& [id, player] : idToPlayer) {
+        if (!player->isAlive || !isOutsideZone(*player, zoneRadius))
+            continue;
+
+        player->health -= std::max(1, (player->maxHealth * zoneDamagePercent + 99) / 100);
+        if (player->health <= 0)
+            onPlayerKilled(*player, -1);
+
+        outgoingMessages::PlayerHit hitMessage {
+            .playerId = player->id,
+            .bulletId = -1,
+            .health = player->health,
+            .isAlive = player->isAlive
+        };
+        connectionService.sendTcpMessageToAll(hitMessage);
+    }
+}
+
+void finishMatch(const MatchOutcome& outcome) {
+    matchState = MatchState::Finished;
+    idToBullet.clear();
+
+    for (const auto& [id, player] : idToPlayer) {
+        if (!player->isParticipant)
+            continue;
+
+        bool isWinner = id == outcome.winnerId || (outcome.winnerTeam >= 0 && player->team == outcome.winnerTeam);
+        matchResults.addRecord(outgoingMessages::MatchResultRecord {
+            .id = id,
+            .name = player->name,
+            .team = player->team,
+            .kills = player->kills,
+            .deaths = player->deaths,
+            .isWinner = isWinner
+        });
+    }
+
+    printf("[GameServer] Match FINISHED! (gameMode: %d, winner id: %d, winner team: %d)\n",
+        static_cast<int>(currentGameType), outcome.winnerId, outcome.winnerTeam);
+
+    sendMatchProgress();
+    connectionService.sendTcpMessageToAll(matchResults);
+}
+
+void updateMatchRules() {
+    const GameModeConfig& config = getGameModeConfig(currentGameType);
+    if (!config.hasMatchRules || matchState != MatchState::InProgress)
+        return;
+
+    if (config.hasShrinkingZone)
+        applyZoneDamage();
+
+    MatchOutcome outcome = getMatchOutcome(config, idToPlayer, getMatchTimeMs());
+    if (outcome.isFinished) {
+        finishMatch(outcome);
+        return;
+    }
+
+    if (config.canRespawn)
+        respawnPlayers();
+
+    if (tickCount == 0)
+        sendMatchProgress();
+}
 
 void tickUpdate(int deltaTime){
     updateMatchState();
-    playersUpdate(deltaTime);
+    // Clients disconnect without regular messages, so a finished match still sends its (frozen) state
+    if (matchState != MatchState::Finished)
+        playersUpdate(deltaTime);
     sendUpdateToPlayers();
     if(tickCount % ticksPerSecond == 0){
         updatePlayersScore();
         tickCount = 0;
     }
     bulletsUpdate(deltaTime);
+    updateMatchRules();
 }
 
 // handles SIGINT

@@ -11,4 +11,5 @@ class Bullet {
     int speed;
     int lifetime;
     int damage;
+    int team = -1;
 };

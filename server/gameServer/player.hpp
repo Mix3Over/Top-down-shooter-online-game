@@ -20,6 +20,14 @@ class Player {
     int health = 0;
     int points = 0;
 
+    // Game mode state
+    int team = -1; // -1: no team
+    int maxHealth = 0;
+    int kills = 0;
+    int deaths = 0;
+    bool isParticipant = false; // false: only watches the match
+    std::chrono::steady_clock::time_point deathTime{};
+
     int positionX = 0;
     int positionY = 0;
     int rotation = 0;
@@ -40,4 +48,6 @@ class Player {
     Player(int id, Connection& connection);
 
     void Initialize(int udpPort, std::string name, int type);
+
+    bool IsAllyOf(int otherTeam) const { return team >= 0 && team == otherTeam; }
 };
