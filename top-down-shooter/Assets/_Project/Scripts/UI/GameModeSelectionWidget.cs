@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.UI;
 using System.Collections.Generic;
 
-public class LobbyUI : UIWindow
+public class GameModeSelectionWidget : UIWindow
 {
     [SerializeField] private GameObject _gameModeSelection;
     [SerializeField] private List<Button> _gameModeButtons;

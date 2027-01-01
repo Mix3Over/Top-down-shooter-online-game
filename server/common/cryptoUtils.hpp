@@ -13,6 +13,14 @@
 
 namespace crypto {
 
+inline int randomRange(int min, int max) {
+    uint32_t range = static_cast<uint32_t>(max - min + 1);
+    uint32_t random_val = 0;
+    RAND_bytes(reinterpret_cast<unsigned char*>(&random_val), sizeof(random_val));
+
+    return min + static_cast<int>(random_val % range);
+}
+
 inline std::string bytesToHex(const std::vector<unsigned char>& bytes) {
     std::ostringstream oss;
     oss << std::hex << std::setfill('0');

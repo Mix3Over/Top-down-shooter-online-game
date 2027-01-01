@@ -69,7 +69,7 @@ public class GameManager : Singleton<GameManager>
 
         await UniTask.WaitUntil(() => SceneLoader.IsUILoaded);
 
-        UIManager.Instance.LobbyUI.Open();
+        UIManager.Instance.GameModeSelectionWidget.Open();
     }
 
     private void OnEnable()

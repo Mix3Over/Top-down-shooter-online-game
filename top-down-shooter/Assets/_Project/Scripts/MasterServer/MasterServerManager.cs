@@ -1,34 +1,41 @@
 using System;
 using System.Collections.Generic;
-using MasterServer;
+using MasterServer.Incoming;
 using UnityEngine;
 
 public class MasterServerManager : Singleton<MasterServerManager>
 {
-    public static event Action PlayerCountChanged;
+    public static event Action OnlinePlayersCountChanged;
+    public static event Action PartyUpdated;
+    public static event Action<PartyErrorCode> PartyError;
 
     public int? PlayerAccountId { get; private set; }
     public int? GameServerPort { get; private set; }
 
     public int PlayersCount { get; private set; }
 
-    private Dictionary<IncomingMessageType, Action<string>> _incomingMessagesHandlers;
+    public PartyView PartyView { get; } = new PartyView();
+
+    private Dictionary<MessageType, Action<string>> _incomingMessagesHandlers;
 
     protected override void Awake()
     {
         base.Awake();
 
-        _incomingMessagesHandlers = new Dictionary<IncomingMessageType, Action<string>>()
+        _incomingMessagesHandlers = new Dictionary<MessageType, Action<string>>()
         {
-            { IncomingMessageType.PlayerInfo, HandlePlayerInfoMessage },
-            { IncomingMessageType.Heartbeat, null },
-            { IncomingMessageType.PlayerCount, HandlePlayerCountMessage },
-            { IncomingMessageType.GameServerInfo, HandleGameServerInfoMessage },
-            { IncomingMessageType.CreateAccountResponse, HandleCreateAccountResponseMessage },
-            { IncomingMessageType.LoginResponse, HandleLoginResponseMessage },
-            { IncomingMessageType.LogoutResponse, HandleLogoutResponseMessage },
-            { IncomingMessageType.ChangeNameResponse, HandleChangeNameResponseMessage },
-            { IncomingMessageType.DeleteAccountResponse, HandleDeleteAccountResponseMessage }
+            { MessageType.PlayerInfo, HandlePlayerInfoMessage },
+            { MessageType.Heartbeat, null },
+            { MessageType.PlayerCount, HandlePlayerCountMessage },
+            { MessageType.GameServerInfo, HandleGameServerInfoMessage },
+            { MessageType.CreateAccountResponse, HandleCreateAccountResponseMessage },
+            { MessageType.LoginResponse, HandleLoginResponseMessage },
+            { MessageType.LogoutResponse, HandleLogoutResponseMessage },
+            { MessageType.ChangeNameResponse, HandleChangeNameResponseMessage },
+            { MessageType.DeleteAccountResponse, HandleDeleteAccountResponseMessage },
+            { MessageType.PartyInfo, HandlePartyInfoMessage },
+            { MessageType.PartyJoin, HandlePartyJoinMessage },
+            { MessageType.PartyLeave, HandlePartyLeaveMessage },
         };
     }
 
@@ -55,6 +62,8 @@ public class MasterServerManager : Singleton<MasterServerManager>
     {
         GameServerPort = null;
         PlayerAccountId = null;
+        PartyView.Clear();
+        PartyUpdated?.Invoke();
     }
 
     private void OnMessageReceived(string message)
@@ -66,9 +75,9 @@ public class MasterServerManager : Singleton<MasterServerManager>
             return;
         }
 
-        if (_incomingMessagesHandlers.ContainsKey((IncomingMessageType)messageType))
+        if (_incomingMessagesHandlers.ContainsKey((MessageType)messageType))
         {
-            _incomingMessagesHandlers[(IncomingMessageType)messageType]?.Invoke(message);
+            _incomingMessagesHandlers[(MessageType)messageType]?.Invoke(message);
         }
         else
         {
@@ -105,7 +114,7 @@ public class MasterServerManager : Singleton<MasterServerManager>
         }
 
         PlayersCount = playersCountMessage.PlayersCount;
-        PlayerCountChanged?.Invoke();
+        OnlinePlayersCountChanged?.Invoke();
     }
 
     private void HandleGameServerInfoMessage(string message)
@@ -179,5 +188,52 @@ public class MasterServerManager : Singleton<MasterServerManager>
         }
 
         AccountManager.Instance.OnDeleteAccountResponse((AccountErrorCode)response.ErrorCode);
+    }
+
+    private void HandlePartyInfoMessage(string rawMessage)
+    {
+        if (!PartyInfoMessage.TryParse(rawMessage, out PartyInfoMessage message))
+        {
+            Debug.LogError("Failed to parse PartyInfoMessage: " + rawMessage);
+
+            return;
+        }
+
+        PartyErrorCode errorCode = (PartyErrorCode)message.ErrorCode;
+        if (errorCode != PartyErrorCode.None)
+        {
+            Debug.LogWarning($"PartyInfo error: {errorCode}");
+            PartyError?.Invoke(errorCode);
+            return;
+        }
+
+        PartyView.Init(message);
+        PartyUpdated?.Invoke();
+    }
+
+    private void HandlePartyJoinMessage(string rawMessage)
+    {
+        if (!PartyJoinMessage.TryParse(rawMessage, out PartyJoinMessage message))
+        {
+            Debug.LogError("Failed to parse PartyJoinMessage: " + rawMessage);
+
+            return;
+        }
+
+        PartyView.AddPlayer(message);
+        PartyUpdated?.Invoke();
+    }
+
+    private void HandlePartyLeaveMessage(string rawMessage)
+    {
+        if (!PartyLeaveMessage.TryParse(rawMessage, out PartyLeaveMessage leaveMessage))
+        {
+            Debug.LogError("Failed to parse PartyLeaveMessage: " + rawMessage);
+
+            return;
+        }
+
+        PartyView.RemovePlayer(leaveMessage);
+        PartyUpdated?.Invoke();
     }
 }

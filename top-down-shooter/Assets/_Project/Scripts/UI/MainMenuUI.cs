@@ -4,7 +4,8 @@ using UnityEngine.UI;
 
 public class MainMenuUI : UIWindow
 {
-    [field: SerializeField] public LobbyUI LobbyUI { get; private set; }
+    [field: SerializeField] public GameModeSelectionWidget GameModeSelectionWidget { get; private set; }
+    [field: SerializeField] public PartyWidget PartyWidget { get; private set; }
     [field: SerializeField] public LoginUI LoginUI { get; private set; }
     [field: SerializeField] public AccountUI AccountUI { get; private set; }
 
@@ -20,7 +21,7 @@ public class MainMenuUI : UIWindow
 
     private void OnEnable()
     {
-        MasterServerManager.PlayerCountChanged += UpdatePlayersCount;
+        MasterServerManager.OnlinePlayersCountChanged += UpdateOnlinePlayersesCount;
         AccountManager.NameChanged += UpdatePlayerName;
         AccountManager.LoggedIn += OnLoggedIn;
         AccountManager.LoggedOut += OnLoggedOut;
@@ -28,7 +29,7 @@ public class MainMenuUI : UIWindow
 
     private void OnDisable()
     {
-        MasterServerManager.PlayerCountChanged -= UpdatePlayersCount;
+        MasterServerManager.OnlinePlayersCountChanged -= UpdateOnlinePlayersesCount;
         AccountManager.NameChanged -= UpdatePlayerName;
         AccountManager.LoggedIn -= OnLoggedIn;
         AccountManager.LoggedOut -= OnLoggedOut;
@@ -37,8 +38,8 @@ public class MainMenuUI : UIWindow
     public override void Open()
     {
         base.Open();
-        LobbyUI.Open();
-        UpdatePlayersCount();
+        GameModeSelectionWidget.Open();
+        UpdateOnlinePlayersesCount();
         UpdatePlayerName();
 
         if (AccountManager.Instance == null || AccountManager.Instance.IsLoggedIn)
@@ -80,7 +81,7 @@ public class MainMenuUI : UIWindow
         LoginUI?.Open();
     }
 
-    private void UpdatePlayersCount()
+    private void UpdateOnlinePlayersesCount()
     {
         _activePlayersCountText.text = $"Players online: {MasterServerManager.Instance.PlayersCount}";
     }

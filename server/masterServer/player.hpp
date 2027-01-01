@@ -8,6 +8,7 @@ class Player {
   public:
     int id = -1;
     int accountId = -1;
+    int partyId = -1;
 
     std::string name;
     std::string sessionToken;

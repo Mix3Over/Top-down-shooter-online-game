@@ -12,6 +12,9 @@ namespace incomingPlayerMessages {
         Logout,
         ChangeName,
         DeleteAccount,
+        CreateParty,
+        JoinParty,
+        LeaveParty,
     };
 
     struct StartGameMessage : IncomingMessage<StartGameMessage> {
@@ -52,6 +55,19 @@ namespace incomingPlayerMessages {
         std::string sessionToken;
         std::string password;
         auto Fields() { return std::tie(login, sessionToken, password); }
+    };
+
+    struct CreateParty : IncomingMessage<CreateParty> {
+        auto Fields() { return std::tie(); }
+    };
+
+    struct JoinParty : IncomingMessage<JoinParty> {
+        int joinCode;
+        auto Fields() { return std::tie(joinCode); }
+    };
+
+    struct LeaveParty : IncomingMessage<LeaveParty> {
+        auto Fields() { return std::tie(); }
     };
 }
 

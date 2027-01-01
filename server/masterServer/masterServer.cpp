@@ -1,5 +1,6 @@
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <signal.h>
 
 #include <string>
@@ -7,8 +8,10 @@
 #include <vector>
 #include <unordered_map>
 
+#include "common/cryptoUtils.hpp"
 #include "dbService.hpp"
 #include "player.hpp"
+#include "party.hpp"
 #include "gameServerData.hpp"
 #include "common/utils.hpp"
 #include "common/connectionService.hpp"
@@ -22,14 +25,17 @@ dbService db;
 
 int heartbeatInterval = 1000;
 int nextPlayerID = 0;
+int maxPartySize = 4;
 
 std::unordered_map<int, Player*> idToPlayer;
 std::unordered_map<int, Player*> accountIdToPlayer;
 std::unordered_map<const Connection*, Player> connectionToPlayerMap;
 
 std::unordered_map<int, GameServerData> fdToGameServer;
+std::unordered_map<int, Party> idToParty;
 
 void ctrl_c(int);
+
 void handleMsgStartGame(Player& player, const incomingPlayerMessages::StartGameMessage& message);
 void handleMsgCreateAccount(Player& player, const incomingPlayerMessages::CreateAccountMessage& message);
 void handleMsgLogin(Player& player, const incomingPlayerMessages::LoginMessage& message);
@@ -37,13 +43,16 @@ void handleMsgLoginWithToken(Player& player, const incomingPlayerMessages::Login
 void handleMsgLogout(Player& player, const incomingPlayerMessages::LogoutMessage& message);
 void handleMsgChangeName(Player& player, const incomingPlayerMessages::ChangeNameMessage& message);
 void handleMsgDeleteAccount(Player& player, const incomingPlayerMessages::DeleteAccountMessage& message);
+void handleMsgCreateParty(Player& player, const incomingPlayerMessages::CreateParty& message);
+void handleMsgJoinParty(Player& player, const incomingPlayerMessages::JoinParty& message);
+void handleMsgLeaveParty(Player& player, const incomingPlayerMessages::LeaveParty& message, bool printError);
 
 bool isValidAccountInput(std::string_view value) {
     if (value.size() < 5)
         return false;
 
     for (char c : value) {
-        if (c == '!' || c == ';' || c == '~')
+        if (c == '!' || c == ';' || c == '~' || c == ',')
             return false;
     }
 
@@ -257,6 +266,37 @@ void onNewPlayerMessage(const Connection& connection, const std::string& message
             handleMsgDeleteAccount(player, deleteAccountMessage);
             break;
         }
+        case Type::CreateParty: {
+            CreateParty createPartyMessage;
+
+            if(!createPartyMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse createPartyMessage: %s\n", message.c_str());
+                return;
+            }
+            handleMsgCreateParty(player, createPartyMessage);
+            break;
+        }
+        case Type::JoinParty: {
+            JoinParty joinPartyMessage;
+
+            if(!joinPartyMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse joinPartyMessage: %s\n", message.c_str());
+                return;
+            }
+            handleMsgJoinParty(player, joinPartyMessage);
+            break;
+        }
+        case Type::LeaveParty: {
+            LeaveParty leavePartyMessage;
+
+            if(!leavePartyMessage.TryParse(messageParts)){
+                printf("[MasterServer] Failed to parse leavePartyMessage: %s\n", message.c_str());
+                return;
+            }
+            handleMsgLeaveParty(player, leavePartyMessage, true);
+            break;
+        }
+
         default:
             printf("[MasterServer] Unknown message type from player: %d Message: %s\n", (int)messageType, message.c_str());
             break;
@@ -275,6 +315,8 @@ void onPlayerDisconnected(const Connection& connection) {
     {
         std::erase(server.waitingPlayers, &player);
     }
+
+    handleMsgLeaveParty(player, {}, false);
 
     if (player.isLoggedIn) {
         accountIdToPlayer.erase(player.accountId);
@@ -402,11 +444,13 @@ void handleMsgStartGame(Player& player, const incomingPlayerMessages::StartGameM
         if (targetServer->isStarted){
             outgoingMessages::GameServerInfo gameServerInfoMessage {.tcpPort=targetServer->tcpPort};
             connectionService.sendTcpMessageTo(*player.connection,gameServerInfoMessage);
-        }else {
-            targetServer->waitingPlayers.push_back(&player);
+
+            return;
         }
+
+        targetServer->waitingPlayers.push_back(&player);
         return;
-        }
+    }
         
     int newServerFd = startGameServer(requestedType);
     if (newServerFd != -1)
@@ -594,6 +638,7 @@ void handleMsgLogout(Player& player, const incomingPlayerMessages::LogoutMessage
     }
 
     printf("[MasterServer] Logged out playerId: %d accountId: %d\n", player.id, player.accountId);
+    handleMsgLeaveParty(player, {}, false);
     accountIdToPlayer.erase(player.accountId);
     player.ResetAccount();
 
@@ -660,8 +705,148 @@ void handleMsgDeleteAccount(Player& player, const incomingPlayerMessages::Delete
     }
 
     printf("[MasterServer] Deleted account accountId: %d playerId: %d\n", player.accountId, player.id);
+    handleMsgLeaveParty(player, {}, false);
     accountIdToPlayer.erase(player.accountId);
     player.ResetAccount();
 
     sendResponse(AccountErrorCode::None);
+}
+
+void handleMsgCreateParty(Player& player, const incomingPlayerMessages::CreateParty& message){
+    if(player.partyId != -1){
+        printf("[MasterServer] Create party failed: Player already in party\n");
+
+        outgoingMessages::PartyInfo partyMessage {
+            .errorCode = (int)outgoingMessages::PartyErrorCode::AlreadyInParty
+        };
+        connectionService.sendTcpMessageTo(*player.connection, partyMessage);
+        return;
+    }
+
+    int partyCode = crypto::randomRange(10000, 99999);
+
+    while(idToParty.contains(partyCode)){
+        partyCode = crypto::randomRange(10000, 99999);
+    }
+
+    Party& party = idToParty[partyCode];
+
+    player.partyId = partyCode;
+    party.id = partyCode;
+    party.leaderId = player.id;
+    party.players.push_back(&player);
+
+    outgoingMessages::PartyInfo partyMessage {
+        .errorCode = (int)outgoingMessages::PartyErrorCode::None,
+        .partyId = party.id,
+        .leaderId = party.leaderId,
+        .playerIds = std::to_string(player.id),
+        .playerNames = player.name
+    };
+
+    connectionService.sendTcpMessageTo(*player.connection, partyMessage);
+}
+
+void handleMsgJoinParty(Player& player, const incomingPlayerMessages::JoinParty& message){
+    if(player.partyId != -1){
+        printf("[MasterServer] Join party failed: Player already in party\n");
+
+        outgoingMessages::PartyInfo partyMessage {
+            .errorCode = (int)outgoingMessages::PartyErrorCode::AlreadyInParty
+        };
+        connectionService.sendTcpMessageTo(*player.connection, partyMessage);
+        return;
+    }
+
+    if(!idToParty.contains(message.joinCode)){
+        printf("[MasterServer] Join party failed: Party not found: %d\n", message.joinCode);
+
+        outgoingMessages::PartyInfo partyMessage {
+            .errorCode = (int)outgoingMessages::PartyErrorCode::PartyNotFound
+        };
+        connectionService.sendTcpMessageTo(*player.connection, partyMessage);
+        return;
+    }
+
+    Party& party = idToParty[message.joinCode];
+
+    if(party.players.size() >= maxPartySize){
+        printf("[MasterServer] Join party failed: Party full: %d\n", message.joinCode);
+
+        outgoingMessages::PartyInfo partyMessage {
+            .errorCode = (int)outgoingMessages::PartyErrorCode::PartyFull
+        };
+        connectionService.sendTcpMessageTo(*player.connection, partyMessage);
+        return;
+    }
+
+    outgoingMessages::JoinParty joinMessage {
+        .playerId = player.id,
+        .playerName = player.name
+    };
+
+    for(auto partyPlayer : party.players){
+        connectionService.sendTcpMessageTo(*partyPlayer->connection, joinMessage);
+    }
+
+    player.partyId = party.id;
+    party.players.push_back(&player);
+
+    std::string playerIds;
+    std::string playerNames;
+
+    for(auto partyPlayer : party.players){
+        playerIds += std::to_string(partyPlayer->id) + ",";
+        playerNames += partyPlayer->name + ",";
+    }
+
+    playerIds.pop_back();
+    playerNames.pop_back();
+
+    outgoingMessages::PartyInfo partyMessage {
+        .errorCode = (int)outgoingMessages::PartyErrorCode::None,
+        .partyId = party.id,
+        .leaderId = party.leaderId,
+        .playerIds = playerIds,
+        .playerNames = playerNames
+    };
+
+    connectionService.sendTcpMessageTo(*player.connection, partyMessage);
+}
+
+void handleMsgLeaveParty(Player& player, const incomingPlayerMessages::LeaveParty& message, bool printError){
+    if(player.partyId == -1){
+        if(printError)
+            printf("[MasterServer] Leave party failed: Player not in party\n");
+        return;
+    }
+
+    if(!idToParty.contains(player.partyId)){
+        player.partyId = -1;
+        if(printError)
+            printf("[MasterServer] Leave party failed: Party not found: %d\n", player.partyId);
+        return;
+    }
+
+    Party& party = idToParty[player.partyId];
+    player.partyId = -1;
+    std::erase(party.players, &player);
+
+    if(party.players.empty()){
+        idToParty.erase(party.id);
+        return;
+    }
+
+    if(party.leaderId == player.id){
+        party.leaderId = party.players.front()->id;
+    }
+
+    outgoingMessages::LeaveParty leaveMessage {
+        .playerId = player.id,
+        .partyLeaderId = party.leaderId
+    };
+
+    for(auto partyPlayer : party.players){
+        connectionService.sendTcpMessageTo(*partyPlayer->connection, leaveMessage);
+    }
 }
