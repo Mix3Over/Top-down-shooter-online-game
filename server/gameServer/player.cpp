@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <string>
 #include <netdb.h>
 
@@ -16,12 +17,12 @@ void Player::Initialize(int udpPort, std::string name, int type) {
 
     this->name = name;
     this->type = typeChoosed;
-    this->damage = config.bulletDamage;
-    this->health = config.startingHealth;
-    this->maxHealth = config.startingHealth;
+    this->damage = config.bulletDamage + damageUpgrades * 5;
+    this->maxHealth = config.startingHealth + healthUpgrades * 20;
+    this->health = this->maxHealth;
     this->bulletSpeed = config.bulletSpeed;
     this->movementSpeed = config.movementSpeed;
-    this->shootingCooldown = config.shootingCooldown;
+    this->shootingCooldown = std::max(100, config.shootingCooldown - fireRateUpgrades * 50);
     this->bulletSize = config.bulletSize;
     this->points = 0;
 

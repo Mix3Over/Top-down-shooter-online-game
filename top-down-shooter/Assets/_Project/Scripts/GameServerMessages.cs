@@ -18,7 +18,8 @@ namespace GameServer
         PlayerTeams,
         MatchProgress,
         LocalPlayerDied,
-        MatchResults
+        MatchResults,
+        PlayerProgress
     }
 
     [NetworkMessage((int)IncomingMessageType.GameServerInfo)]
@@ -140,11 +141,24 @@ namespace GameServer
         public int IsWinner;
     }
 
+    [NetworkMessage((int)IncomingMessageType.PlayerProgress)]
+    public partial class PlayerProgressMessage
+    {
+        public int Level;
+        public int Xp;
+        public int XpToNextLevel;
+        public int UpgradePoints;
+        public int Damage;
+        public int MaxHealth;
+        public int ShootingCooldown;
+    }
+
     public enum OutgoingMessageType
     {
         Init,
         Shoot,
-        UpdUpdate
+        UpdUpdate,
+        Upgrade
     }
 
     [NetworkMessage((int)OutgoingMessageType.Init)]
@@ -168,5 +182,11 @@ namespace GameServer
         public int MoveY;
         public int Rotation;
         public int IsShooting;
+    }
+
+    [NetworkMessage((int)OutgoingMessageType.Upgrade)]
+    public partial class UpgradeMessage
+    {
+        public int Stat;
     }
 }

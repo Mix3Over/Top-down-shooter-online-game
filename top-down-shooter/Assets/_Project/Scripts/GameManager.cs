@@ -34,12 +34,14 @@ public class GameManager : Singleton<GameManager>
 
     private Dictionary<IncomingMessageType, Action<string>> _incomingMessagesHandlers;
     private MatchModeController _matchMode;
+    private PlayerProgression _progression;
 
     protected override void Awake()
     {
         base.Awake();
 
         _matchMode = gameObject.AddComponent<MatchModeController>();
+        _progression = gameObject.AddComponent<PlayerProgression>();
 
         _incomingMessagesHandlers = new Dictionary<IncomingMessageType, Action<string>>
         {
@@ -56,7 +58,8 @@ public class GameManager : Singleton<GameManager>
             { IncomingMessageType.PlayerTeams, _matchMode.HandlePlayerTeams },
             { IncomingMessageType.MatchProgress, _matchMode.HandleMatchProgress },
             { IncomingMessageType.LocalPlayerDied, _matchMode.HandleLocalPlayerDied },
-            { IncomingMessageType.MatchResults, _matchMode.HandleMatchResults }
+            { IncomingMessageType.MatchResults, _matchMode.HandleMatchResults },
+            { IncomingMessageType.PlayerProgress, _progression.HandlePlayerProgress }
         };
     }
 

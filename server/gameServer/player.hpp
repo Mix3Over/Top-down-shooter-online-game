@@ -37,6 +37,13 @@ class Player {
     float bulletSize = 0.2f;
     std::chrono::steady_clock::time_point lastShootTime{};
 
+    int level = 1;
+    int xp = 0;
+    int upgradePoints = 0;
+    int damageUpgrades = 0;
+    int healthUpgrades = 0;
+    int fireRateUpgrades = 0;
+
     int inputMoveX = 0;
     int inputMoveY = 0;
     bool isShooting = false;

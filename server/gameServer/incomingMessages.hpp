@@ -8,6 +8,7 @@ namespace incomingPlayerMessages {
         Init,
         Shoot,
         UDP_Update,
+        Upgrade,
     };
 
     struct InitMessage : IncomingMessage<InitMessage> {
@@ -34,6 +35,12 @@ namespace incomingPlayerMessages {
         int isShooting =0;
 
         auto Fields() { return std::tie(playerId, moveX, moveY, rotation, isShooting); }
+    };
+
+    struct UpgradeMessage : IncomingMessage<UpgradeMessage> {
+        int stat = 0;
+
+        auto Fields() { return std::tie(stat); }
     };
 }
 

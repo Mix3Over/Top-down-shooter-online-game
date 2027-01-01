@@ -20,6 +20,7 @@ namespace outgoingMessages {
         MatchProgress,
         LocalPlayerDied,
         MatchResults,
+        PlayerProgress,
     };
 
     struct Init : OutgoingMessage<Init> {
@@ -190,6 +191,20 @@ namespace outgoingMessages {
 
     struct MatchResults : OutgoingMultilineMessage<MatchResults, MatchResultRecord> {
         static constexpr Type MessageType = Type::MatchResults;
+    };
+
+    struct PlayerProgress : OutgoingMessage<PlayerProgress> {
+        static constexpr Type MessageType = Type::PlayerProgress;
+
+        int level;
+        int xp;
+        int xpToNextLevel;
+        int upgradePoints;
+        int damage;
+        int maxHealth;
+        int shootingCooldown;
+
+        auto Fields() const { return std::tie(level, xp, xpToNextLevel, upgradePoints, damage, maxHealth, shootingCooldown); }
     };
 }
 

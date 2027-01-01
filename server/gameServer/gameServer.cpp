@@ -68,6 +68,9 @@ void onPlayerKilled(Player& player, int killerId);
 void sendPlayerTeams();
 void sendMatchProgress();
 void addSpectator(Player& player, const incomingPlayerMessages::InitMessage& message);
+void sendPlayerProgress(Player& player);
+void addXp(int playerId, int amount);
+void handleMsgUpgrade(Player& player, const incomingPlayerMessages::UpgradeMessage& message);
 
 void onMasterServerDisconnected(const Connection& connection) {
     printf("[GameServer] Master server disconnected. Closing game server.\n");
@@ -137,6 +140,16 @@ void onNewPlayerMessage(const Connection& connection, const std::string& message
                 return;
             }
             handleMsgInit(player, initMessage);
+            break;
+        }
+        case Type::Upgrade: {
+            UpgradeMessage upgradeMessage;
+
+            if(!upgradeMessage.TryParse(messageParts)){
+                printf("[GameServer] Failed to parse UpgradeMessage: %s\n", message.c_str());
+                return;
+            }
+            handleMsgUpgrade(player, upgradeMessage);
             break;
         }
         default:
@@ -233,6 +246,7 @@ void handleMsgInit(Player& player, const incomingPlayerMessages::InitMessage& me
 
     outgoingMessages::InitLocalPlayer initMessage{ .positionX = player.positionX, .positionY = player.positionY };
     connectionService.sendTcpMessageTo(*player.connection, initMessage);
+    sendPlayerProgress(player);
         
     outgoingMessages::InitRemotePlayers initRemotePlayersMessage;
     for (const auto& [id, player] : idToPlayer) {
@@ -367,6 +381,7 @@ void bulletsUpdate(int deltaTime) {
             if (distanceSquared <= collisionDistance * collisionDistance) {
                 
                 idToPlayer[player->id]->health -= bulletData.damage;
+                addXp(bulletData.playerId, 10);
                 
                 printf("[GameServer] Player %d hit by bullet %d. Health: %d\n",
                        player->id, bulletData.id, idToPlayer[player->id]->health);
@@ -633,6 +648,8 @@ void onPlayerKilled(Player& player, int killerId) {
     auto killerEntry = idToPlayer.find(killerId);
     Player* killer = killerEntry != idToPlayer.end() ? killerEntry->second : nullptr;
 
+    addXp(killerId, 50);
+
     if (!config.hasMatchRules) {
         if (killer != nullptr)
             killer->points += 100;
@@ -650,6 +667,72 @@ void onPlayerKilled(Player& player, int killerId) {
 
     outgoingMessages::LocalPlayerDied diedMessage { .respawnSeconds = config.canRespawn ? respawnDelayMs / 1000 : -1 };
     connectionService.sendTcpMessageTo(*player.connection, diedMessage);
+}
+
+void sendPlayerProgress(Player& player) {
+    outgoingMessages::PlayerProgress progressMessage {
+        .level = player.level,
+        .xp = player.xp,
+        .xpToNextLevel = player.level * 100,
+        .upgradePoints = player.upgradePoints,
+        .damage = player.damage,
+        .maxHealth = player.maxHealth,
+        .shootingCooldown = player.shootingCooldown
+    };
+    connectionService.sendTcpMessageTo(*player.connection, progressMessage);
+}
+
+void addXp(int playerId, int amount) {
+    auto entry = idToPlayer.find(playerId);
+    if (entry == idToPlayer.end())
+        return;
+
+    Player& player = *entry->second;
+    player.xp += amount;
+
+    while (player.xp >= player.level * 100) {
+        player.xp -= player.level * 100;
+        player.level++;
+        player.upgradePoints++;
+        printf("[GameServer] Player %d reached level %d\n", player.id, player.level);
+    }
+
+    sendPlayerProgress(player);
+}
+
+void handleMsgUpgrade(Player& player, const incomingPlayerMessages::UpgradeMessage& message) {
+    if (player.upgradePoints <= 0 || message.stat < 0 || message.stat > 2)
+        return;
+
+    player.upgradePoints--;
+
+    if (message.stat == 0) {
+        player.damageUpgrades++;
+        player.damage += 5;
+    }
+    else if (message.stat == 1) {
+        player.healthUpgrades++;
+        player.maxHealth += 20;
+
+        if (player.isAlive) {
+            player.health += 20;
+
+            outgoingMessages::PlayerHit healthMessage {
+                .playerId = player.id,
+                .bulletId = -1,
+                .health = player.health,
+                .isAlive = player.isAlive
+            };
+            connectionService.sendTcpMessageToAll(healthMessage);
+        }
+    }
+    else {
+        player.fireRateUpgrades++;
+        player.shootingCooldown = std::max(100, player.shootingCooldown - 50);
+    }
+
+    printf("[GameServer] Player %d upgraded stat %d\n", player.id, message.stat);
+    sendPlayerProgress(player);
 }
 
 void respawnPlayers() {
